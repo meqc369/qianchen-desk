@@ -987,7 +987,13 @@ jobs:
 
       - name: Install build runtime
         run: |
-          brew install llvm create-dmg
+          # Homebrew has no Intel bottle for llvm any more: it compiled from source for hours on
+          # macos-15-intel. It is keg-only and unused by the build (Xcode's clang is used), so skip it there.
+          if [ "$(uname -m)" = "x86_64" ]; then
+              brew install create-dmg
+          else
+              brew install llvm create-dmg
+          fi
           # pkg-config is handled in a separate step, because it may be already installed by `macos-latest`(14.7.1) runner
           if command -v pkg-config &>/dev/null; then
               echo "pkg-config is already installed"
