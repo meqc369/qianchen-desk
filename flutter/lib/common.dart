@@ -3120,8 +3120,7 @@ int versionCmp(String v1, String v2) {
 }
 
 String getWindowName({WindowType? overrideType}) {
-  final appName = bind.mainGetAppNameSync();
-  final name = appName == 'RustDesk' ? '千尘desk' : appName;
+  final name = qcDisplayName;
   switch (overrideType ?? kWindowType) {
     case WindowType.Main:
       return name;
@@ -4285,6 +4284,12 @@ List<String> getPrinterNames() {
     debugPrint('failed to parse printer names, err: $e');
     return [];
   }
+}
+
+/// Qianchen Desk: product name for the UI; internal names (data folders, services) stay "RustDesk".
+String get qcDisplayName {
+  final name = bind.mainGetAppNameSync();
+  return name == 'RustDesk' ? '千尘desk' : name;
 }
 
 String _appName = '';

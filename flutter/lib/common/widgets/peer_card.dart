@@ -16,6 +16,7 @@ import '../../models/platform_model.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 import '../../desktop/widgets/popup_menu.dart';
 import 'dart:math' as math;
+import 'qianchen_power.dart';
 
 typedef PopupMenuEntryBuilder = Future<List<mod_menu.PopupMenuEntry<String>>>
     Function(BuildContext);
@@ -236,6 +237,8 @@ class _PeerCardState extends State<_PeerCard>
                     ],
                   ).marginOnly(top: 2),
                 ),
+                if (isPortrait && isMobile && qcIsComputer(peer))
+                  _powerButton(peer),
                 isPortrait
                     ? checkBoxOrActionMorePortrait(peer)
                     : checkBoxOrActionMoreLandscape(peer, isTile: true),
@@ -420,6 +423,18 @@ class _PeerCardState extends State<_PeerCard>
     } else {
       return list.sublist(0, n);
     }
+  }
+
+  /// Qianchen Desk: lock / restart / shut down button on each computer in the phone's list.
+  Widget _powerButton(Peer peer) {
+    final PeerTabModel peerTabModel = Provider.of(context);
+    if (peerTabModel.multiSelectionMode) return const SizedBox.shrink();
+    return InkWell(
+        child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Icon(Icons.power_settings_new_rounded,
+                color: peer.online ? null : Theme.of(context).disabledColor)),
+        onTap: () => showQcPowerSheet(context, peer));
   }
 
   Widget checkBoxOrActionMorePortrait(Peer peer) {

@@ -391,6 +391,8 @@ class _PeersViewState extends State<_PeersView>
           break;
       }
     }
+    // Qianchen Desk: online devices first, offline below; each group keeps the order above.
+    peers = [...peers.where((p) => p.online), ...peers.where((p) => !p.online)];
 
     searchText = searchText.trim();
     if (searchText.isEmpty) {
