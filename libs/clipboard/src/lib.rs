@@ -233,6 +233,15 @@ pub fn remove_channel_by_conn_id(conn_id: i32) {
     }
 }
 
+#[cfg(all(target_os = "macos", feature = "unix-file-copy-paste"))]
+pub(crate) fn has_channel(conn_id: i32) -> bool {
+    VEC_MSG_CHANNEL
+        .read()
+        .unwrap()
+        .iter()
+        .any(|x| x.conn_id == conn_id)
+}
+
 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
 #[inline]
 pub fn send_data(conn_id: i32, data: ClipboardFile) -> Result<(), CliprdrError> {

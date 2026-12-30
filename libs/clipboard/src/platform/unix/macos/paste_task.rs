@@ -1,6 +1,6 @@
 use crate::{
     platform::unix::{FileDescription, FileType, BLOCK_SIZE},
-    send_data, ClipboardFile, CliprdrError, ProgressPercent,
+    has_channel, send_data, ClipboardFile, CliprdrError, ProgressPercent,
 };
 use base::fs::join_validated_path;
 use hbb_common::{allow_err, log, tokio::time::Instant};
@@ -13,6 +13,7 @@ use std::{
     os::macos::fs::FileTimesExt,
     path::{Path, PathBuf},
     sync::{
+        atomic::{AtomicI32, Ordering},
         mpsc::{Receiver, RecvTimeoutError},
         Arc, Mutex,
     },
@@ -23,7 +24,28 @@ use std::{
 const RECV_RETRY_TIMES: usize = 3;
 
 const DOWNLOAD_EXTENSION: &str = "rddownload";
-const RECEIVE_WAIT_TIMEOUT: Duration = Duration::from_millis(5_000);
+// Qianchen Desk: upstream asks for 4 MB and gives up after 5 s, so anything below about
+// 0.8 MB/s failed and the partial file vanished. A late block is waited for, never asked for
+// again: responses carry no offset, so a duplicate would be written as the next block.
+const RECEIVE_WAIT_TIMEOUT: Duration = Duration::from_secs(60);
+const REQUEST_SIZE: u64 = 2 * 1024 * 1024;
+
+// Every task gets its own stream ids, so a late response to a failed task is not taken for
+// data of the next one.
+static NEXT_STREAM_ID: AtomicI32 = AtomicI32::new(1);
+
+/// Shows a message box in the remote window (`text` is a translation key).
+pub(super) fn notify(conn_id: i32, text: &str) {
+    send_data(
+        conn_id,
+        ClipboardFile::NotifyCallback {
+            r#type: "custom-error-nocancel-nook-hasclose".to_owned(),
+            title: "Clipboard".to_owned(),
+            text: text.to_owned(),
+        },
+    )
+    .ok();
+}
 
 fn create_new_file(path: impl AsRef<Path>) -> std::io::Result<File> {
     OpenOptions::new().write(true).create_new(true).open(path)
@@ -45,8 +67,9 @@ pub struct FileContentsResponse {
 #[derive(Debug)]
 struct PasteTaskProgress {
     // Use list index to identify the file
-    // `list_index` is also used as the stream id
+    // `first_stream_id + list_index` is used as the stream id
     list_index: i32,
+    first_stream_id: i32,
     offset: u64,
     total_size: u64,
     current_size: u64,
@@ -58,6 +81,7 @@ struct PasteTaskProgress {
     file_handle: Option<BufWriter<File>>,
     finder_progress: Option<Id<NSProgress>>,
     error: Option<CliprdrError>,
+    failure_notified: bool,
     is_canceled: bool,
 }
 
@@ -108,9 +132,11 @@ impl PasteTask {
             return;
         }
         let total_size = files.iter().map(|f| f.size).sum();
+        let first_stream_id = NEXT_STREAM_ID.fetch_add(files.len() as i32, Ordering::Relaxed);
         let mut task_handle = PasteTaskHandle {
             progress: PasteTaskProgress {
                 list_index: -1,
+                first_stream_id,
                 offset: 0,
                 total_size,
                 current_size: 0,
@@ -122,6 +148,7 @@ impl PasteTask {
                 file_handle: None,
                 finder_progress: None,
                 error: None,
+                failure_notified: false,
                 is_canceled: false,
             },
             target_dir,
@@ -177,7 +204,7 @@ impl PasteTask {
                             continue;
                         }
 
-                        if file_contents.stream_id != task_handle.progress.list_index {
+                        if file_contents.stream_id != task_handle.stream_id() {
                             // ignore invalid stream id
                             continue;
                         } else if file_contents.msg_flags != 0x01 {
@@ -192,7 +219,7 @@ impl PasteTask {
                                 });
                             }
                         } else {
-                            let resp_list_index = file_contents.stream_id;
+                            let resp_list_index = task_handle.progress.list_index;
                             let Some(file) = &task_handle.files.get(resp_list_index as usize)
                             else {
                                 // unreachable
@@ -268,6 +295,12 @@ impl PasteTask {
 }
 
 impl PasteTaskHandle {
+    fn stream_id(&self) -> i32 {
+        self.progress
+            .first_stream_id
+            .wrapping_add(self.progress.list_index)
+    }
+
     fn validate_paths(&self) -> Result<(), CliprdrError> {
         for file in &self.files {
             Self::join_file_path(&self.target_dir, &file.name)?;
@@ -502,9 +535,17 @@ impl PasteTaskHandle {
 
     fn check_receive_timemout(&mut self) -> bool {
         if !self.is_finished() {
-            if self.progress.last_sent_time.elapsed() > RECEIVE_WAIT_TIMEOUT {
+            let disconnected = self
+                .files
+                .get(self.progress.list_index as usize)
+                .map_or(false, |f| !has_channel(f.conn_id));
+            if disconnected || self.progress.last_sent_time.elapsed() > RECEIVE_WAIT_TIMEOUT {
                 self.progress.error = Some(CliprdrError::InvalidRequest {
-                    description: "Failed to read file contents".to_string(),
+                    description: if disconnected {
+                        "The connection was closed".to_string()
+                    } else {
+                        "Timed out waiting for file contents".to_string()
+                    },
                 });
                 return true;
             }
@@ -515,6 +556,7 @@ impl PasteTaskHandle {
     fn on_finished(&mut self) {
         if self.progress.error.is_some() {
             self.on_cancelled();
+            self.notify_failure();
             return;
         }
         if let Err(error) = self.on_done() {
@@ -532,6 +574,30 @@ impl PasteTaskHandle {
     fn on_error(&mut self, error: CliprdrError) {
         self.progress.error = Some(error);
         self.on_cancelled();
+        self.notify_failure();
+    }
+
+    fn notify_failure(&mut self) {
+        let Some(error) = self.progress.error.as_ref() else {
+            return;
+        };
+        if self.progress.failure_notified {
+            return;
+        }
+        self.progress.failure_notified = true;
+        log::error!(
+            "Paste failed after {} of {} bytes: {}",
+            self.progress.current_size,
+            self.progress.total_size,
+            error
+        );
+        if let Some(file) = self.files.first() {
+            let text = match error {
+                CliprdrError::FileError { .. } => "qc-paste-write-failed",
+                _ => "qc-paste-failed",
+            };
+            notify(file.conn_id, text);
+        }
     }
 
     fn on_cancelled(&mut self) {
@@ -623,7 +689,7 @@ impl PasteTaskHandle {
             return Ok(());
         }
 
-        let stream_id = self.progress.list_index;
+        let stream_id = self.stream_id();
         let list_index = self.progress.list_index;
         let Some(file) = &self.files.get(list_index as usize) else {
             // unreachable
@@ -631,7 +697,7 @@ impl PasteTaskHandle {
                 description: format!("Invalid file index: {}", list_index),
             });
         };
-        let cb_requested = min(BLOCK_SIZE as u64, file.size - self.progress.offset);
+        let cb_requested = min(REQUEST_SIZE, file.size - self.progress.offset);
         let conn_id = file.conn_id;
         let clip_data_id = file.clip_data_id;
 
@@ -661,6 +727,12 @@ impl PasteTaskHandle {
     ) -> Result<(), CliprdrError> {
         if let Some(file) = self.progress.file_handle.as_mut() {
             let data = file_contents.requested_data.as_slice();
+            if data.is_empty() {
+                // The file got shorter on the peer; asking again would loop forever.
+                return Err(CliprdrError::InvalidRequest {
+                    description: "The peer returned no data".to_string(),
+                });
+            }
             let mut write_len = 0;
             while write_len < data.len() {
                 match file.write(&data[write_len..]) {
@@ -717,7 +789,8 @@ mod tests {
 
     fn file_description(name: &str, kind: FileType, size: u64) -> FileDescription {
         FileDescription {
-            conn_id: 0,
+            // Not 0: that is sent to every channel, also those of tests running in parallel.
+            conn_id: 910_000,
             name: PathBuf::from(name),
             kind,
             atime: SystemTime::UNIX_EPOCH,
@@ -734,6 +807,7 @@ mod tests {
         PasteTaskHandle {
             progress: PasteTaskProgress {
                 list_index: -1,
+                first_stream_id: 0,
                 offset: 0,
                 total_size: files.iter().map(|file| file.size).sum(),
                 current_size: 0,
@@ -745,6 +819,7 @@ mod tests {
                 file_handle: None,
                 finder_progress: None,
                 error: None,
+                failure_notified: false,
                 is_canceled: false,
             },
             target_dir,
@@ -807,6 +882,105 @@ mod tests {
         task.on_cancelled();
         assert!(task.progress.finder_progress.is_none());
         assert!(!Path::new(&task.progress.download_file_path).exists());
+    }
+
+    fn next_message(conn_id: i32) -> ClipboardFile {
+        let rx = crate::get_rx_cliprdr_server(conn_id);
+        for _ in 0..200 {
+            if let Ok(msg) = rx.try_lock().unwrap().try_recv() {
+                return msg;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no message for conn {conn_id}");
+    }
+
+    #[test]
+    fn late_block_is_kept_and_stale_block_is_ignored() {
+        let (_temp, target, _) = test_directories();
+        let conn_id = 910_001;
+        crate::get_rx_cliprdr_server(conn_id);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut task = PasteTask::new(rx);
+        let content: Vec<u8> = (0..REQUEST_SIZE + 5).map(|i| (i % 251) as u8).collect();
+        let mut file = file_description("slow.bin", FileType::File, content.len() as u64);
+        file.conn_id = conn_id;
+        task.start(target.clone(), vec![file]);
+
+        let mut offset = 0usize;
+        while offset < content.len() {
+            let ClipboardFile::FileContentsRequest {
+                stream_id,
+                n_position_low,
+                cb_requested,
+                ..
+            } = next_message(conn_id)
+            else {
+                panic!("unexpected message");
+            };
+            assert_eq!(n_position_low as usize, offset);
+            let respond = |stream_id, requested_data| {
+                tx.send(FileContentsResponse {
+                    conn_id,
+                    msg_flags: 1,
+                    stream_id,
+                    requested_data,
+                })
+                .unwrap()
+            };
+            // Left over from an earlier task.
+            respond(stream_id - 1, vec![0xff; 16]);
+            if offset == 0 {
+                // Longer than the old limit of 5 s.
+                thread::sleep(Duration::from_millis(6_000));
+                assert!(!task.is_finished());
+            }
+            let end = offset + cb_requested as usize;
+            respond(stream_id, content[offset..end].to_vec());
+            offset = end;
+        }
+        for _ in 0..200 {
+            if target.join("slow.bin").exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(std::fs::read(target.join("slow.bin")).unwrap(), content);
+        crate::remove_channel_by_conn_id(conn_id);
+    }
+
+    #[test]
+    fn failure_is_reported_once_and_disconnect_ends_the_task() {
+        let (_temp, target, _) = test_directories();
+        let conn_id = 910_002;
+        crate::get_rx_cliprdr_server(conn_id);
+        let mut file = file_description("lost.bin", FileType::File, 10);
+        file.conn_id = conn_id;
+        let mut task = paste_task_handle(target.clone(), vec![file]);
+        task.update_next(0).unwrap();
+        let download_path = PathBuf::from(&task.progress.download_file_path);
+        assert!(!task.check_receive_timemout());
+
+        task.progress.last_sent_time = Instant::now()
+            .checked_sub(RECEIVE_WAIT_TIMEOUT + Duration::from_secs(1))
+            .unwrap();
+        assert!(task.check_receive_timemout());
+        task.on_finished();
+        task.on_finished();
+        assert!(!download_path.exists());
+        assert!(matches!(
+            next_message(conn_id),
+            ClipboardFile::NotifyCallback { text, .. } if text == "qc-paste-failed"
+        ));
+        let rx = crate::get_rx_cliprdr_server(conn_id);
+        assert!(rx.try_lock().unwrap().try_recv().is_err());
+
+        let mut file = file_description("gone.bin", FileType::File, 10);
+        file.conn_id = conn_id;
+        let mut task = paste_task_handle(target, vec![file]);
+        task.update_next(0).unwrap();
+        crate::remove_channel_by_conn_id(conn_id);
+        assert!(task.check_receive_timemout());
     }
 
     #[test]

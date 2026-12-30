@@ -109,10 +109,12 @@ impl PasteObserver {
                         if let Some(source_file) = source_file {
                             let file = Self::get_file_from_path(&event.path);
                             if source_file == file {
-                                if let Some(observer_info) = observer_info.lock().unwrap().as_mut()
+                                // Qianchen Desk: take it, one paste can report several events.
+                                if let Some(mut observer_info) =
+                                    observer_info.lock().unwrap().take()
                                 {
                                     observer_info.target_path = event.path.clone();
-                                    cb_pasted(observer_info);
+                                    cb_pasted(&observer_info);
                                 }
                             }
                         }
@@ -128,7 +130,9 @@ impl PasteObserver {
     }
 
     fn new_fsevent(home_dir: String, tx_observer: Sender<fsevent::Event>) -> fsevent::FsEvent {
-        let mut evt = fsevent::FsEvent::new(vec![home_dir.to_string()]);
+        // Qianchen Desk: external disks too, pasting there did nothing. Not "/": the
+        // placeholder itself is created in /tmp and would be taken for a paste.
+        let mut evt = fsevent::FsEvent::new(vec![home_dir.to_string(), "/Volumes".to_owned()]);
         evt.observe_async(tx_observer).ok();
         evt
     }

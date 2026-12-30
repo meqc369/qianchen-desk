@@ -1,7 +1,7 @@
 use super::{
     item_data_provider::create_pasteboard_file_url_provider,
     paste_observer::PasteObserver,
-    paste_task::{FileContentsResponse, PasteTask},
+    paste_task::{notify, FileContentsResponse, PasteTask},
 };
 use crate::{
     platform::unix::{
@@ -211,6 +211,8 @@ impl PasteboardContext {
 
                 let task_lock = self.paste_task.lock().unwrap();
                 if !task_lock.is_finished() {
+                    // The peer serves one file list at a time, so the new copy has to wait.
+                    notify(conn_id, "qc-paste-busy");
                     return Err(CliprdrError::CommonError {
                         description: "previous file paste task is not finished".to_string(),
                     });
@@ -346,6 +348,7 @@ impl PasteboardContext {
                     .lock()
                     .unwrap()
                     .replace(PasteObserverInfo::default());
+                notify(conn_id, "qc-paste-failed");
                 Err(e)
             }
         }
