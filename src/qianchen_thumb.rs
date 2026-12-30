@@ -11,9 +11,15 @@ use scrap::{Display, Frame, TraitCapturer, TraitPixelBuffer};
 use std::{io::ErrorKind, time::Duration};
 
 const THUMB_WIDTH: usize = 480;
+/// For the device someone has open in the panel: 1080p screens stay unscaled, so text is sharp.
+const SCREEN_WIDTH: usize = 1920;
+const SCREEN_MAX_BYTES: usize = 600_000;
+
+/// The thumbnail and, when asked for, the large picture of the same moment.
+pub type Shots = (Vec<u8>, Option<Vec<u8>>);
 
 #[cfg(target_os = "macos")]
-pub fn capture_jpeg() -> ResultType<Vec<u8>> {
+pub fn capture_jpeg(large: bool) -> ResultType<Shots> {
     let path = std::env::temp_dir().join(format!("qc-thumb-{}.png", std::process::id()));
     let ok = std::process::Command::new("/usr/sbin/screencapture")
         .args(["-x", "-m", "-t", "png"])
@@ -26,11 +32,11 @@ pub fn capture_jpeg() -> ResultType<Vec<u8>> {
     let Some(img) = img else { bail!("screencapture failed") };
     let rgba = img.to_rgba8();
     let (w, h) = (rgba.width() as usize, rgba.height() as usize);
-    encode(rgba.as_raw(), w, h, w * 4, false)
+    shots(rgba.as_raw(), w, h, w * 4, false, large)
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn capture_jpeg() -> ResultType<Vec<u8>> {
+pub fn capture_jpeg(large: bool) -> ResultType<Shots> {
     #[cfg(windows)]
     crate::platform::windows::try_change_desktop();
     // Our own window (the 千尘desk main window) would cover what the PC is really showing.
@@ -50,7 +56,7 @@ pub fn capture_jpeg() -> ResultType<Vec<u8>> {
                 let (w, h) = (pb.width(), pb.height());
                 let stride = pb.stride().first().copied().unwrap_or(w * 4);
                 let bgr = matches!(pb.pixfmt(), scrap::Pixfmt::BGRA);
-                return encode(pb.data(), w, h, stride, bgr);
+                return shots(pb.data(), w, h, stride, bgr, large);
             }
             Ok(Frame::Texture(_)) => bail!("texture frame"),
             Err(e) if e.kind() == ErrorKind::WouldBlock => continue,
@@ -58,6 +64,43 @@ pub fn capture_jpeg() -> ResultType<Vec<u8>> {
         }
     }
     bail!("no frame")
+}
+
+fn shots(data: &[u8], w: usize, h: usize, stride: usize, bgr: bool, large: bool) -> ResultType<Shots> {
+    let small = encode(data, w, h, stride, bgr)?;
+    let big = if large { Some(encode_large(data, w, h, stride, bgr)?) } else { None };
+    Ok((small, big))
+}
+
+/// At most SCREEN_WIDTH wide. `encode` has already checked the frame size.
+fn encode_large(data: &[u8], w: usize, h: usize, stride: usize, bgr: bool) -> ResultType<Vec<u8>> {
+    let mut rgb = Vec::with_capacity(w * h * 3);
+    for row in data.chunks(stride).take(h) {
+        for p in row[..w * 4].chunks_exact(4) {
+            rgb.extend_from_slice(&if bgr { [p[2], p[1], p[0]] } else { [p[0], p[1], p[2]] });
+        }
+    }
+    let Some(mut img) = image::RgbImage::from_raw(w as u32, h as u32, rgb) else {
+        bail!("bad frame")
+    };
+    if w > SCREEN_WIDTH {
+        let th = (h * SCREEN_WIDTH / w).max(1);
+        img = image::imageops::thumbnail(&img, SCREEN_WIDTH as u32, th as u32);
+    }
+    let mut out = Vec::new();
+    for quality in [75, 50] {
+        out.clear();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode(
+            &img,
+            img.width(),
+            img.height(),
+            image::ColorType::Rgb8,
+        )?;
+        if out.len() <= SCREEN_MAX_BYTES {
+            break;
+        }
+    }
+    Ok(out)
 }
 
 /// Box-filter down to THUMB_WIDTH and encode as JPEG.
@@ -180,5 +223,37 @@ mod own_windows {
             ok && String::from_utf16_lossy(&buf[..n as usize])
                 .eq_ignore_ascii_case(&me.to_string_lossy())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// BGRA rows with padding: left half red, right half blue.
+    fn frame(w: usize, h: usize, stride: usize) -> Vec<u8> {
+        let mut d = vec![0u8; stride * h];
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * stride + x * 4;
+                d[i + if x < w / 2 { 2 } else { 0 }] = 255;
+            }
+        }
+        d
+    }
+
+    #[test]
+    fn large_shot_keeps_1080p_and_scales_4k() {
+        for (w, h, out) in [(1920, 1080, (1920, 1080)), (3840, 2160, (1920, 1080)), (1366, 768, (1366, 768))] {
+            let stride = w * 4 + 64;
+            let (small, big) = shots(&frame(w, h, stride), w, h, stride, true, true).unwrap();
+            let small = image::load_from_memory(&small).unwrap().to_rgb8();
+            assert!(small.width() <= THUMB_WIDTH as u32);
+            let big = image::load_from_memory(&big.unwrap()).unwrap().to_rgb8();
+            assert_eq!(big.dimensions(), out);
+            let (l, r) = (big.get_pixel(10, 10), big.get_pixel(out.0 - 10, out.1 - 10));
+            assert!(l[0] > 200 && l[2] < 60 && r[2] > 200 && r[0] < 60, "{l:?} {r:?}");
+        }
+        assert!(shots(&frame(640, 480, 2560), 640, 480, 2560, true, false).unwrap().1.is_none());
     }
 }

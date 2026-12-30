@@ -202,7 +202,9 @@ class _OnlineStatusWidgetState extends State<OnlineStatusWidget> {
 
 /// Connection page for connecting to a remote peer.
 class ConnectionPage extends StatefulWidget {
-  const ConnectionPage({Key? key}) : super(key: key);
+  /// Qianchen Desk: notices of this computer, shown in the device panel.
+  final Widget? notices;
+  const ConnectionPage({Key? key, this.notices}) : super(key: key);
 
   @override
   State<ConnectionPage> createState() => _ConnectionPageState();
@@ -315,16 +317,14 @@ class _ConnectionPageState extends State<ConnectionPage>
   }
 
   // Qianchen Desk: device panel by default, the original peer tabs on request.
-  bool _classicPeers =
-      bind.getLocalFlutterOption(k: 'qc-classic-peer-view') == 'Y';
-
-  void _setClassicPeers(bool v) {
-    bind.setLocalFlutterOption(k: 'qc-classic-peer-view', v: v ? 'Y' : '');
-    setState(() => _classicPeers = v);
-  }
-
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => Obx(() => qcClassicView.value
+      ? _buildClassic(context)
+      : QianchenDevicesPanel(
+          onShowClassic: () => qcSetClassicView(true),
+          notices: widget.notices));
+
+  Widget _buildClassic(BuildContext context) {
     final isOutgoingOnly = bind.isOutgoingOnly();
     return Column(
       children: [
@@ -339,20 +339,17 @@ class _ConnectionPageState extends State<ConnectionPage>
             SizedBox(height: 8),
             Divider().paddingOnly(right: 12),
             Expanded(
-                child: _classicPeers
-                    ? Column(children: [
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: TextButton.icon(
-                            icon: const Icon(Icons.devices_rounded, size: 18),
-                            label: Text(translate('My devices')),
-                            onPressed: () => _setClassicPeers(false),
-                          ),
-                        ),
-                        Expanded(child: PeerTabPage()),
-                      ])
-                    : QianchenDevicesPanel(
-                        onShowClassic: () => _setClassicPeers(true))),
+                child: Column(children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  icon: const Icon(Icons.devices_rounded, size: 18),
+                  label: Text(translate('My devices')),
+                  onPressed: () => qcSetClassicView(false),
+                ),
+              ),
+              Expanded(child: PeerTabPage()),
+            ])),
           ],
         ).paddingOnly(left: 12.0)),
         if (!isOutgoingOnly) const Divider(height: 1),

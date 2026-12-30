@@ -315,9 +315,32 @@ async fn start_hbbs_sync_async() {
                         }
                         // Qianchen Desk: someone is looking at the thumbnail view.
                         #[cfg(any(target_os = "windows", target_os = "macos"))]
-                        if rsp.remove("qc_thumb").is_some() && conns.is_empty() {
-                            std::thread::spawn(|| match crate::qianchen_thumb::capture_jpeg() {
-                                Ok(jpg) => *QC_THUMB.lock().unwrap() = Some(crate::encode64(jpg)),
+                        if let Some(want) = rsp.remove("qc_thumb").filter(|_| conns.is_empty()) {
+                            // 2: this device is open in someone's panel, which shows it large.
+                            let large = want.as_i64() == Some(2);
+                            let (tx, rx) = tokio::sync::oneshot::channel::<Vec<u8>>();
+                            if large {
+                                // Uploaded on its own, so a slow link does not hold up the heartbeat.
+                                let (id, url) = (id.clone(), url.replace("/api/heartbeat", "/qc-api/screen"));
+                                tokio::spawn(async move {
+                                    let Ok(jpg) = rx.await else { return };
+                                    let body = json!({
+                                        "id": id,
+                                        "uuid": crate::encode64(hbb_common::get_uuid()),
+                                        "jpg": crate::encode64(jpg),
+                                    });
+                                    if let Err(e) = crate::post_request(url, body.to_string(), "").await {
+                                        log::debug!("screen upload: {e}");
+                                    }
+                                });
+                            }
+                            std::thread::spawn(move || match crate::qianchen_thumb::capture_jpeg(large) {
+                                Ok((small, big)) => {
+                                    *QC_THUMB.lock().unwrap() = Some(crate::encode64(small));
+                                    if let Some(big) = big {
+                                        let _ = tx.send(big);
+                                    }
+                                }
                                 Err(e) => {
                                     log::debug!("thumbnail: {e}");
                                     // Shown in the server's device diagnostics (agent log).

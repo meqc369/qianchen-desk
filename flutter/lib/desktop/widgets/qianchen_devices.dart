@@ -21,7 +21,24 @@ import '../../models/ab_model.dart';
 import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
 import '../../utils/http_service.dart' as http;
-import 'qianchen_style.dart';
+import '../pages/connection_page.dart' show OnlineStatusWidget;
+import '../pages/desktop_setting_page.dart';
+import '../pages/desktop_tab_page.dart';
+import '../../models/server_model.dart';
+import '../../models/state_model.dart';
+import 'qianchen_stage.dart';
+
+/// The original peer tabs instead of the device panel.
+final RxBool qcClassicView =
+    (bind.getLocalFlutterOption(k: 'qc-classic-peer-view') == 'Y').obs;
+
+void qcSetClassicView(bool v) {
+  bind.setLocalFlutterOption(k: 'qc-classic-peer-view', v: v ? 'Y' : '');
+  qcClassicView.value = v;
+}
+
+/// Screen of the selected device, tinting the whole window (title bar included).
+final ValueNotifier<Uint8List?> qcAmbientScreen = ValueNotifier(null);
 
 /// Qianchen Desk: this computer's heartbeat reaches the server even when UDP registration
 /// does not (a VPN), so connections still work; the status bar shows that instead of
@@ -349,7 +366,11 @@ class _QcLocalStatsCardState extends State<QcLocalStatsCard> {
 
 class QianchenDevicesPanel extends StatefulWidget {
   final VoidCallback onShowClassic;
-  const QianchenDevicesPanel({Key? key, required this.onShowClassic})
+
+  /// Permission, install and update notices of this computer, above its name.
+  final Widget? notices;
+  const QianchenDevicesPanel(
+      {Key? key, required this.onShowClassic, this.notices})
       : super(key: key);
 
   @override
@@ -362,6 +383,12 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
   final Map<String, bool> _online = {};
   String _selectedId = bind.getLocalFlutterOption(k: 'qc-last-device');
   bool? _recentExpanded;
+  bool? _offlineExpanded;
+  bool _infoOpen = false;
+  String _lastTapId = '';
+  DateTime _lastTap = DateTime(0);
+  // Large picture of the selected device.
+  final Map<String, ({int t, Uint8List jpg})> _screens = {};
   String _tag = '';
   Timer? _timer;
   Worker? _loginWorker;
@@ -429,6 +456,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
     _thumbTimer?.cancel();
     _loginWorker?.dispose();
     _search.dispose();
+    qcAmbientScreen.value = null;
     super.dispose();
   }
 
@@ -436,7 +464,8 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
     if (id == _selectedId) return;
     setState(() => _selectedId = id);
     bind.setLocalFlutterOption(k: 'qc-last-device', v: id);
-    if (!_grid) _fetchThumbs();
+    _fetchThumbs();
+    _fetchScreen();
   }
 
   /// Every minute: check the login is still valid (changing the account password
@@ -606,6 +635,12 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
     return '$when${translate('qc-was-online')}';
   }
 
+  String _lastSeenShort(Peer p) {
+    final s = _lastSeen(p);
+    final tail = translate('qc-was-online');
+    return s.endsWith(tail) ? s.substring(0, s.length - tail.length).trim() : s;
+  }
+
   /// Our endpoints on the server (/qc-api/...), signed in as the current account.
   Future<dynamic> _qcApi(String path, {Map<String, dynamic>? body}) async {
     final api = await bind.mainGetApiServer();
@@ -628,21 +663,54 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
 
   void _startThumbs() {
     _fetchThumbs();
-    _thumbTimer = Timer.periodic(const Duration(seconds: 10), (_) => _fetchThumbs());
+    _fetchScreen();
+    _thumbTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      // Nobody is looking: do not make the devices take pictures.
+      final s = WidgetsBinding.instance.lifecycleState;
+      if (s == AppLifecycleState.hidden || s == AppLifecycleState.paused) return;
+      _fetchThumbs();
+      _fetchScreen();
+    });
   }
 
-  /// Online devices send a fresh screenshot within ~20 s of being asked: all of them in
-  /// the thumbnail view, only the selected one (shown in its detail panel) in the list view.
+  /// The selected device also sends a large picture. Devices on an older version never do:
+  /// their thumbnail is shown instead.
+  Future<void> _fetchScreen() async {
+    final id = _selectedId;
+    if (!gFFI.userModel.isLogin || _grid) return;
+    final p = _myDevices().firstWhereOrNull((e) => e.id == id);
+    if (p == null || !_isOnline(p) || _isSelf(p)) return;
+    try {
+      final v = await _qcApi('screen?id=$id&have=${_screens[id]?.t ?? 0}');
+      if (v is! Map || v['jpg'] is! String || !mounted) return;
+      setState(() {
+        // Large pictures: keep the last few devices only.
+        _screens.remove(id);
+        while (_screens.length >= 4) {
+          _screens.remove(_screens.keys.first);
+        }
+        _screens[id] =
+            (t: (v['t'] as num).toInt(), jpg: base64Decode(v['jpg'] as String));
+      });
+    } catch (e) {
+      debugPrint('screen: $e');
+    }
+  }
+
+  /// Online devices send a fresh screenshot within ~20 s of being asked.
   Future<void> _fetchThumbs() async {
     if (!gFFI.userModel.isLogin) return;
     final ids = _myDevices()
-        .where((p) =>
-            _isOnline(p) && !_isSelf(p) && (_grid || p.id == _selectedId))
+        .where((p) => _isOnline(p) && !_isSelf(p))
         .map((e) => e.id)
         .toList();
     if (ids.isEmpty) return;
     try {
-      final data = await _qcApi('thumbs?ids=${ids.join(',')}');
+      final have = ids
+          .where(_thumbs.containsKey)
+          .map((id) => '$id:${_thumbs[id]!.t}')
+          .join(',');
+      final data = await _qcApi('thumbs?ids=${ids.join(',')}&have=$have');
       if (data is! Map || !mounted) return;
       var changed = false;
       data.forEach((id, v) {
@@ -720,30 +788,78 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
             gFFI.recentPeersModel.peers.where((p) => !abIds.contains(p.id)));
         final all = [...mine, ...recent];
         _syncAliases(abPeers);
-        Peer? selected = all.firstWhereOrNull((p) => p.id == _selectedId);
-        selected ??= all.isNotEmpty ? all.first : null;
-        if (_grid && loggedIn) return _buildGrid(context, mine, tags);
+        final others = all.where((p) => !_isSelf(p)).toList();
+        final self = _selfPeer(all);
+        Peer? selected = _isSelfId(_selectedId)
+            ? self
+            : others.firstWhereOrNull((p) => p.id == _selectedId);
+        selected ??= others.isNotEmpty ? others.first : null;
+        final shot = selected == null || !_isOnline(selected)
+            ? null
+            : _thumbs[selected.id]?.jpg;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) qcAmbientScreen.value = shot;
+        });
+        // First start: remember the device shown, so its picture is asked for.
+        if (selected != null && _selectedId.isEmpty) {
+          final id = selected.id;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted && _selectedId.isEmpty) _select(id);
+          });
+        }
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Container(
-              width: 280,
-              color: QcPalette.of(context).card,
-              child: _buildList(context, loggedIn, mine, recent, abPeers,
+              width: kQcRailWidth,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: _buildRail(context, loggedIn, mine, recent, abPeers, self,
                   selected?.id ?? '', tags),
             ),
-            VerticalDivider(width: 1, color: QcPalette.of(context).line),
             Expanded(
-                child: Container(
-              color: QcPalette.of(context).page,
-              child: selected == null
-                  ? _buildEmptyDetail(context, loggedIn)
-                  : _buildDetail(context, selected, abIds.contains(selected.id)),
-            )),
+              child: _grid && loggedIn
+                  ? _buildGrid(context, mine)
+                  : selected == null
+                      ? _buildEmptyDetail(context, loggedIn)
+                      : _buildStage(
+                          context, selected, abIds.contains(selected.id)),
+            ),
           ],
         );
       }),
     );
+  }
+
+  bool _isSelfId(String id) =>
+      id.isNotEmpty && id == trimID(gFFI.serverModel.serverId.text);
+
+  /// This computer, also when it is not in the address book.
+  Peer _selfPeer(List<Peer> all) =>
+      all.firstWhereOrNull(_isSelf) ??
+      Peer.fromJson({
+        'id': trimID(gFFI.serverModel.serverId.text),
+        'hostname': Platform.localHostname.split('.').first,
+        'platform': Platform.isMacOS
+            ? kPeerPlatformMacOS
+            : Platform.isWindows
+                ? kPeerPlatformWindows
+                : kPeerPlatformLinux,
+      });
+
+  /// One click selects at once, a second one connects (an InkWell with onDoubleTap would
+  /// hold every single click back for 300 ms).
+  void _tap(Peer p) {
+    final now = DateTime.now();
+    final twice = _lastTapId == p.id &&
+        now.difference(_lastTap) < const Duration(milliseconds: 350);
+    _lastTapId = twice ? '' : p.id;
+    _lastTap = now;
+    if (twice && !_isSelf(p)) {
+      connect(context, p.id);
+    } else {
+      _select(p.id);
+      if (_grid) _setGrid(false);
+    }
   }
 
   /// Remarks live in the account's address book, but remote window titles read the local
@@ -759,212 +875,401 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
     }
   }
 
-  Widget _buildList(BuildContext context, bool loggedIn, List<Peer> mine,
-      List<Peer> recent, List<Peer> abPeers, String selectedId,
+  /// What the search box would connect to on Enter: a device code or an address.
+  String? get _typedTarget {
+    final t = _search.text.replaceAll(' ', '');
+    final code = RegExp(r'^\d{6,}$').hasMatch(t);
+    final address = RegExp(r'^(\d{1,3}\.){3}\d{1,3}(:\d+)?$').hasMatch(t);
+    return code || address ? t : null;
+  }
+
+  Widget _buildRail(
+      BuildContext context,
+      bool loggedIn,
+      List<Peer> mine,
+      List<Peer> recent,
+      List<Peer> abPeers,
+      Peer self,
+      String selectedId,
       List<String> tags) {
-    final onlineCount = abPeers.where(_isOnline).length;
-    // Collapsed by default only when there are devices of our own to show.
-    final recentExpanded = _recentExpanded ?? mine.isEmpty;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _buildToolbar(mine),
-        Expanded(
-          child: ListView(
-            children: [
-              _sectionHeader(
-                  context,
-                  loggedIn
-                      ? '${translate('My devices')} ($onlineCount/${abPeers.length})'
-                      : translate('My devices'),
-                  expanded: true),
-              if (loggedIn && tags.isNotEmpty) _buildTags(context, tags),
-              if (!loggedIn) _buildLoginHint(context),
-              if (loggedIn && abPeers.isEmpty)
-                _hint(context, translate('qc-no-devices-tip')),
-              ...mine.map((p) => _buildItem(context, p, p.id == selectedId)),
-              if (recent.isNotEmpty)
-                _sectionHeader(
-                    context, '${translate('Recent sessions')} (${recent.length})',
-                    expanded: recentExpanded,
-                    onTap: () =>
-                        setState(() => _recentExpanded = !recentExpanded)),
-              if (recentExpanded)
-                ...recent.map((p) => _buildItem(context, p, p.id == selectedId)),
-            ],
-          ),
+    final c = QcStageColors.of(context);
+    final devices = mine.where((p) => !_isSelf(p)).toList();
+    final online = devices.where(_isOnline).toList();
+    final offline = devices.where((p) => !_isOnline(p)).toList();
+    final others = recent.where((p) => !_isSelf(p)).toList();
+    final searching = _search.text.trim().isNotEmpty;
+    // Folded away while there is something online to look at.
+    final offlineOpen = searching || (_offlineExpanded ?? online.isEmpty);
+    final recentOpen = searching || (_recentExpanded ?? devices.isEmpty);
+    final compact = online.length > 3;
+    final target = _typedTarget;
+
+    Widget tile(Peer p) => QcScreenTile(
+          jpg: _thumbs[p.id]?.jpg,
+          placeholder: _platformIconData(p.platform),
+          name: _name(p),
+          idText: formatID(p.id),
+          selected: p.id == selectedId && !_grid,
+          compact: compact,
+          onTap: () => _tap(p),
+          onSecondaryTapDown: (d) => _showItemMenu(context, p, d.globalPosition),
+        );
+    Widget row(Peer p) => QcOfflineRow(
+          name: _name(p),
+          when: _isOnline(p) ? translate('Online') : _lastSeenShort(p),
+          selected: p.id == selectedId && !_grid,
+          onTap: () => _tap(p),
+          onSecondaryTapDown: (d) => _showItemMenu(context, p, d.globalPosition),
+        );
+    Widget inset(Widget w) =>
+        Padding(padding: const EdgeInsets.symmetric(horizontal: 5), child: w);
+
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const SizedBox(height: 8),
+      inset(_buildSearch(context, devices + others)),
+      if (target != null) inset(_buildConnectRow(context, target)),
+      Expanded(
+        child: ListView(padding: const EdgeInsets.only(top: 14), children: [
+          if (!loggedIn) inset(_buildLoginHint(context)),
+          if (loggedIn && abPeers.isEmpty)
+            _hint(context, translate('qc-no-devices-tip')),
+          if (loggedIn)
+            inset(QcRailHeader(
+              text: [translate('Online'), if (_tag.isNotEmpty) _tag].join(' · '),
+              count: online.length,
+              dot: online.isEmpty ? c.offline : c.online,
+              actions: [
+                QcIconButton(
+                    _grid ? Icons.crop_square_rounded : Icons.grid_view_outlined,
+                    translate(_grid ? 'qc-list-view' : 'qc-grid-view'),
+                    () => _setGrid(!_grid)),
+                _moreMenu(mine, tags),
+              ],
+            )),
+          if (compact)
+            Wrap(children: [
+              for (final p in online) SizedBox(width: 126, child: tile(p)),
+            ])
+          else
+            for (final p in online)
+              Padding(padding: const EdgeInsets.only(bottom: 8), child: tile(p)),
+          if (offline.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            inset(QcRailHeader(
+              text: translate('Offline'),
+              count: offline.length,
+              expanded: offlineOpen,
+              onTap: () => setState(() => _offlineExpanded = !offlineOpen),
+            )),
+            if (offlineOpen) ...offline.map(row),
+          ],
+          if (others.isNotEmpty) ...[
+            const SizedBox(height: 4),
+            inset(QcRailHeader(
+              text: translate('Recent sessions'),
+              count: others.length,
+              expanded: recentOpen,
+              onTap: () => setState(() => _recentExpanded = !recentOpen),
+            )),
+            if (recentOpen) ...others.map(row),
+          ],
+          const SizedBox(height: 12),
+        ]),
+      ),
+      if (widget.notices != null)
+        ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 260),
+          child: SingleChildScrollView(child: widget.notices),
         ),
-      ],
+      _buildServiceState(context),
+      _buildSelf(context, self, selectedId),
+    ]);
+  }
+
+  Widget _buildSearch(BuildContext context, List<Peer> shown) {
+    final c = QcStageColors.of(context);
+    OutlineInputBorder border([Color? color]) => OutlineInputBorder(
+        borderRadius: BorderRadius.circular(10),
+        borderSide: color == null
+            ? BorderSide.none
+            : BorderSide(color: color, width: 1.5));
+    return SizedBox(
+      height: 36,
+      child: TextField(
+        controller: _search,
+        onChanged: (_) => setState(() {}),
+        onSubmitted: (_) {
+          final target = _typedTarget;
+          if (target != null) {
+            connect(context, target);
+          } else if (_search.text.trim().isNotEmpty && shown.isNotEmpty) {
+            _select(shown.first.id);
+          }
+        },
+        cursorColor: c.ink,
+        style: qcText(13.5, c.ink),
+        decoration: InputDecoration(
+          isDense: true,
+          filled: true,
+          fillColor: c.field,
+          hoverColor: Colors.transparent,
+          hintText: translate('qc-search-or-id'),
+          hintStyle: qcText(13.5, c.muted),
+          prefixIcon: Icon(Icons.search_outlined, size: 18, color: c.muted),
+          prefixIconConstraints: const BoxConstraints(minWidth: 37),
+          suffixIcon: _search.text.isEmpty
+              ? null
+              : QcIconButton(Icons.close_rounded, translate('Clear'), () {
+                  _search.clear();
+                  setState(() {});
+                }, size: 16),
+          suffixIconConstraints: const BoxConstraints(minWidth: 32),
+          contentPadding: const EdgeInsets.symmetric(vertical: 9),
+          border: border(),
+          enabledBorder: border(),
+          focusedBorder: border(c.ink.withOpacity(0.55)),
+        ),
+      ),
     );
   }
 
-  Widget _buildToolbar(List<Peer> mine) {
-    return Row(children: [
-          Expanded(
+  /// Shown under the search box once a whole code or address has been typed.
+  Widget _buildConnectRow(BuildContext context, String target) {
+    final c = QcStageColors.of(context);
+    final shown = target.contains('.') ? target : formatID(target);
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Row(children: [
+        Expanded(
+          child: QcTap(
+            onTap: () => connect(context, target),
+            semantics: '${translate('Connect')} $shown',
+            color: c.button,
             child: SizedBox(
               height: 36,
-              child: TextField(
-                controller: _search,
-                onChanged: (_) => setState(() {}),
-                style: const TextStyle(fontSize: 14),
-                decoration: InputDecoration(
-                  isDense: true,
-                  hintText: translate('Search'),
-                  prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                  contentPadding: const EdgeInsets.symmetric(vertical: 8),
-                  border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(18)),
-                ),
-              ),
+              child: Row(children: [
+                const SizedBox(width: 11),
+                Icon(Icons.desktop_windows_outlined, size: 17, color: c.onButton),
+                const SizedBox(width: 9),
+                Expanded(
+                    child: Text('${translate('Connect')} $shown',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: qcText(13.5, c.onButton,
+                            weight: FontWeight.w600))),
+              ]),
             ),
           ),
-          IconButton(
-            tooltip: translate('qc-refresh'),
-            icon: const Icon(Icons.refresh_rounded, size: 20),
-            onPressed: () {
+        ),
+        const SizedBox(width: 2),
+        QcIconButton(Icons.drive_file_move_outlined, translate('File transfer'),
+            () => connect(context, target, isFileTransfer: true)),
+        QcIconButton(Icons.terminal_outlined, translate('Terminal'),
+            () => connect(context, target, isTerminal: true)),
+      ]),
+    );
+  }
+
+  /// Only speaks up when this computer cannot be reached or cannot reach the server.
+  Widget _buildServiceState(BuildContext context) {
+    final c = QcStageColors.of(context);
+    final stopped = Get.find<RxBool>(tag: 'stop-service');
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      // Polls the connection state once a second.
+      if (!bind.isOutgoingOnly()) const Offstage(child: OnlineStatusWidget()),
+      Obx(() {
+        final status = stateGlobal.svcStatus.value;
+        if (!stopped.value && status == SvcStatus.ready) {
+          return const SizedBox.shrink();
+        }
+        final text = stopped.value
+            ? 'Service is not running'
+            : status == SvcStatus.connecting
+                ? 'connecting_status'
+                : qcHeartbeatOnline.value
+                    ? 'qc-ready-fallback'
+                    : 'not_ready_status';
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(5, 8, 5, 4),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Padding(
+                padding: const EdgeInsets.only(top: 6), child: QcDot(c.warn)),
+            const SizedBox(width: 8),
+            Expanded(
+                child: Text(translate(text),
+                    style: qcText(12.5, c.ink, height: 1.45))),
+            if (stopped.value)
+              TextButton(
+                  onPressed: () => start_service(true),
+                  child: Text(translate('Start service'))),
+          ]),
+        );
+      }),
+    ]);
+  }
+
+  /// This computer: name, code, settings.
+  Widget _buildSelf(BuildContext context, Peer self, String selectedId) {
+    final c = QcStageColors.of(context);
+    return SizedBox(
+      height: 72,
+      child: Row(children: [
+        Expanded(
+          child: QcTap(
+            onTap: () => _tap(self),
+            selected: selectedId == self.id,
+            semantics: '${translate('qc-this-device')} ${_name(self)}',
+            color: selectedId == self.id && !_grid ? c.hover : null,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(5, 6, 4, 6),
+              child: Row(children: [
+                ClipRRect(
+                    borderRadius: BorderRadius.circular(8), child: loadIcon(34)),
+                const SizedBox(width: 11),
+                Expanded(
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text.rich(
+                          TextSpan(children: [
+                            TextSpan(
+                                text: _name(self),
+                                style: qcText(14, c.ink,
+                                    weight: FontWeight.w600)),
+                            TextSpan(
+                                text: '  ${translate('qc-this-device')}',
+                                style: qcText(12.5, c.muted)),
+                          ]),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        Text(formatID(self.id),
+                            style: qcText(12.5, c.muted, height: 1.45)),
+                      ]),
+                ),
+              ]),
+            ),
+          ),
+        ),
+        QcIconButton(Icons.content_copy_outlined, translate('Copy'),
+            () => _copy(self.id)),
+        _selfMenu(context),
+      ]),
+    );
+  }
+
+  void _copy(String text) {
+    Clipboard.setData(ClipboardData(text: text));
+    showToast(translate('Copied'));
+  }
+
+  Widget _selfMenu(BuildContext context) {
+    final c = QcStageColors.of(context);
+    final name = gFFI.userModel.userName.value;
+    return PopupMenuButton<String>(
+      tooltip: translate('Settings'),
+      padding: EdgeInsets.zero,
+      onSelected: (v) {
+        switch (v) {
+          case 'settings':
+            DesktopTabPage.onAddSetting();
+            break;
+          case 'password':
+            DesktopSettingPage.switch2page(SettingsTabKey.safety);
+            break;
+          case 'login':
+            loginDialog();
+            break;
+          case 'logout':
+            logOutConfirmDialog();
+            break;
+        }
+      },
+      itemBuilder: (_) => [
+        if (!bind.isDisableSettings()) ...[
+          PopupMenuItem(value: 'settings', child: Text(translate('Settings'))),
+          if (!bind.isOutgoingOnly())
+            PopupMenuItem(
+                value: 'password', child: Text(translate('Change Password'))),
+          const PopupMenuDivider(),
+        ],
+        PopupMenuItem(
+            value: name.isEmpty ? 'login' : 'logout',
+            child: Text(name.isEmpty
+                ? translate('Login')
+                : '${translate('Logout')} ($name)')),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+            enabled: false,
+            height: 32,
+            child: Text(bind.mainGetCommonSync(key: 'qc-version'),
+                style: qcText(12, c.muted))),
+      ],
+      child: SizedBox(
+          width: 30,
+          height: 30,
+          child: Icon(Icons.settings_outlined, size: 19, color: c.muted)),
+    );
+  }
+
+  /// Every device at once.
+  Widget _buildGrid(BuildContext context, List<Peer> mine) {
+    final devices = mine.where((p) => !_isSelf(p)).toList();
+    if (devices.isEmpty) {
+      return Center(child: _hint(context, translate('qc-no-devices-tip')));
+    }
+    return GridView.builder(
+      padding: const EdgeInsets.fromLTRB(40, 20, 40, 32),
+      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+          maxCrossAxisExtent: 340,
+          childAspectRatio: 1.32,
+          mainAxisSpacing: 14,
+          crossAxisSpacing: 14),
+      itemCount: devices.length,
+      itemBuilder: (context, i) {
+        final p = devices[i];
+        final online = _isOnline(p);
+        return QcScreenTile(
+          jpg: online ? _thumbs[p.id]?.jpg : null,
+          placeholder: online
+              ? _platformIconData(p.platform)
+              : Icons.power_settings_new_outlined,
+          name: _name(p),
+          idText: online ? formatID(p.id) : _lastSeenShort(p),
+          selected: false,
+          compact: false,
+          onTap: () => _tap(p),
+          onSecondaryTapDown: (d) => _showItemMenu(context, p, d.globalPosition),
+        );
+      },
+    );
+  }
+
+  Widget _moreMenu(List<Peer> mine, List<String> tags) => PopupMenuButton<String>(
+        tooltip: translate('More'),
+        padding: EdgeInsets.zero,
+        child: SizedBox(
+            width: 30,
+            height: 30,
+            child: Icon(Icons.more_horiz_outlined,
+                size: 19, color: QcStageColors.of(context).muted)),
+        onSelected: (v) {
+          if (v.startsWith('tag:')) {
+            setState(() => _tag = v.substring(4));
+            return;
+          }
+          switch (v) {
+            case 'refresh':
               bind.mainLoadRecentPeers();
               if (gFFI.userModel.isLogin) {
                 gFFI.abModel.pullAb(force: ForcePullAb.current, quiet: true);
               }
               _queryOnlines();
               _fetchIps();
-            },
-          ),
-          IconButton(
-            tooltip: translate(_grid ? 'qc-list-view' : 'qc-grid-view'),
-            icon: Icon(
-                _grid ? Icons.view_agenda_outlined : Icons.grid_view_rounded,
-                size: 20),
-            onPressed: () => _setGrid(!_grid),
-          ),
-          _moreMenu(mine),
-        ]).paddingOnly(left: 4, right: 4, top: 10, bottom: 6);
-  }
-
-  /// Thumbnail view: a card per device with its latest screen.
-  Widget _buildGrid(BuildContext context, List<Peer> mine, List<String> tags) {
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Row(children: [
-        Expanded(child: tags.isEmpty ? const SizedBox.shrink() : _buildTags(context, tags)),
-        SizedBox(width: 420, child: _buildToolbar(mine)),
-      ]),
-      Expanded(
-        child: mine.isEmpty
-            ? _hint(context, translate('qc-no-devices-tip'))
-            : GridView.extent(
-                maxCrossAxisExtent: 300,
-                childAspectRatio: 1.25,
-                mainAxisSpacing: 14,
-                crossAxisSpacing: 14,
-                padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
-                children: mine.map((p) => _buildCard(context, p)).toList(),
-              ),
-      ),
-    ]);
-  }
-
-  Widget _buildCard(BuildContext context, Peer p) {
-    final online = _isOnline(p);
-    final muted = Theme.of(context).textTheme.bodySmall?.color;
-    final thumb = _thumbs[p.id];
-    final hover = false.obs;
-    Widget screen;
-    if (online && thumb != null) {
-      screen = Image.memory(thumb.jpg,
-          fit: BoxFit.cover, gaplessPlayback: true, width: double.infinity);
-    } else {
-      screen = Container(
-        color: online
-            ? MyTheme.accent.withOpacity(0.08)
-            : Colors.grey.withOpacity(0.12),
-        alignment: Alignment.center,
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Icon(online ? Icons.hourglass_top_rounded : Icons.power_settings_new_rounded,
-              size: 28, color: online ? MyTheme.accent : Colors.grey),
-          const SizedBox(height: 6),
-          Text(online ? translate('qc-thumb-loading') : _lastSeen(p),
-              style: TextStyle(fontSize: 12, color: muted)),
-        ]),
-      );
-    }
-    Widget action(IconData icon, String tip, VoidCallback onTap) => Tooltip(
-          message: translate(tip),
-          child: Material(
-            color: Colors.black.withOpacity(0.55),
-            shape: const CircleBorder(),
-            child: InkWell(
-              customBorder: const CircleBorder(),
-              onTap: onTap,
-              child: Icon(icon, size: 18, color: Colors.white).paddingAll(8),
-            ),
-          ),
-        );
-    return MouseRegion(
-      onEnter: (_) => hover.value = true,
-      onExit: (_) => hover.value = false,
-      child: Material(
-        color: Theme.of(context).cardColor,
-        elevation: 0,
-        shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
-            side: BorderSide(color: Theme.of(context).dividerColor.withOpacity(0.6))),
-        clipBehavior: Clip.antiAlias,
-        child: InkWell(
-          onTap: () => connect(context, p.id),
-          onSecondaryTapDown: (d) {
-            _select(p.id);
-            _showItemMenu(context, p, d.globalPosition);
-          },
-          child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Expanded(
-              child: Stack(fit: StackFit.expand, children: [
-                screen,
-                Obx(() => AnimatedOpacity(
-                      opacity: hover.value ? 1 : 0,
-                      duration: const Duration(milliseconds: 150),
-                      child: Align(
-                        alignment: Alignment.bottomRight,
-                        child: Row(mainAxisSize: MainAxisSize.min, children: [
-                          action(Icons.drive_file_move_rounded, 'File transfer',
-                              () => connect(context, p.id, isFileTransfer: true)),
-                          const SizedBox(width: 6),
-                          action(Icons.info_outline_rounded, 'qc-show-detail', () {
-                            _select(p.id);
-                            _setGrid(false);
-                          }),
-                        ]).paddingAll(8),
-                      ),
-                    )),
-              ]),
-            ),
-            Row(children: [
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: online ? const Color(0xFF1E9E63) : Colors.grey),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(_name(p),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-              ),
-              Text(formatID(p.id), style: TextStyle(fontSize: 11, color: muted)),
-            ]).paddingSymmetric(horizontal: 12, vertical: 10),
-          ]),
-        ),
-      ),
-    );
-  }
-
-  Widget _moreMenu(List<Peer> mine) => PopupMenuButton<String>(
-        tooltip: translate('More'),
-        icon: const Icon(Icons.more_vert_rounded, size: 20),
-        onSelected: (v) {
-          switch (v) {
+              _fetchThumbs();
+              _fetchScreen();
+              break;
             case 'shutdown':
             case 'wake':
               _batch(mine, shutdown: v == 'shutdown');
@@ -981,6 +1286,17 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
           }
         },
         itemBuilder: (_) => [
+          if (tags.isNotEmpty) ...[
+            for (final t in ['', ...tags])
+              CheckedPopupMenuItem(
+                  value: 'tag:$t',
+                  checked: _tag == t,
+                  child: Text(t.isEmpty ? translate('All') : t)),
+            const PopupMenuDivider(),
+          ],
+          PopupMenuItem(
+              value: 'refresh', child: Text(translate('qc-refresh'))),
+          const PopupMenuDivider(),
           PopupMenuItem(
               value: 'shutdown',
               enabled: mine.isNotEmpty,
@@ -1003,27 +1319,6 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
               value: 'classic', child: Text(translate('Classic view'))),
         ],
       );
-
-  Widget _buildTags(BuildContext context, List<String> tags) {
-    Widget chip(String label, String value, Color? color) {
-      final selected = _tag == value;
-      return ChoiceChip(
-        label: Text(label, style: const TextStyle(fontSize: 12)),
-        selected: selected,
-        visualDensity: VisualDensity.compact,
-        avatar: color == null
-            ? null
-            : CircleAvatar(backgroundColor: color, radius: 5),
-        selectedColor: MyTheme.accent.withOpacity(0.18),
-        onSelected: (_) => setState(() => _tag = value),
-      );
-    }
-
-    return Wrap(spacing: 6, runSpacing: 6, children: [
-      chip(translate('All'), '', null),
-      ...tags.map((t) => chip(t, t, gFFI.abModel.getCurrentAbTagColor(t))),
-    ]).paddingSymmetric(horizontal: 12, vertical: 4);
-  }
 
   Future<void> _batch(List<Peer> peers, {required bool shutdown}) async {
     final targets = peers.where((p) => _isOnline(p) == shutdown).toList();
@@ -1154,23 +1449,6 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
     }
   }
 
-  Widget _sectionHeader(BuildContext context, String text,
-      {required bool expanded, VoidCallback? onTap}) {
-    return InkWell(
-      onTap: onTap,
-      child: Row(children: [
-        Icon(expanded ? Icons.arrow_drop_down_rounded : Icons.arrow_right_rounded,
-            size: 22, color: QcPalette.of(context).muted),
-        Text(text,
-            style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w700,
-                color: QcPalette.of(context).ink,
-                fontFeatures: const [FontFeature.tabularFigures()])),
-      ]).paddingSymmetric(vertical: 10, horizontal: 6),
-    );
-  }
-
   Widget _hint(BuildContext context, String text) => Text(text,
           style: TextStyle(
               fontSize: 13,
@@ -1187,36 +1465,6 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
       ],
     );
   }
-
-  Widget _buildItem(BuildContext context, Peer p, bool selected) {
-    final online = _isOnline(p);
-    final isLan = online && _isLan(p);
-    final seen = online ? '' : _lastSeen(p);
-    final ip = seen.isNotEmpty ? seen : (isLan ? _lanIp(p) : _exitIp(p));
-    return QcDeviceTile(
-      avatar: _avatar(context, p, 36, online),
-      name: _name(p),
-      idText: formatID(p.id),
-      sub: ip,
-      subAccent: isLan,
-      subTooltip: isLan ? translate('qc-lan-same-tip') : null,
-      badge: _isSelf(p)
-          ? QcChip(translate('qc-this-device'), QcPalette.of(context).amber)
-          : null,
-      selected: selected,
-      online: online,
-      onTap: () => _select(p.id),
-      onDoubleTap: () => connect(context, p.id),
-      onSecondaryTapDown: (d) {
-        _select(p.id);
-        _showItemMenu(context, p, d.globalPosition);
-      },
-    );
-  }
-
-  /// Platform icon on a tile with a presence dot (solid green when online).
-  Widget _avatar(BuildContext context, Peer p, double size, bool online) =>
-      QcAvatar(icon: _platformIconData(p.platform), size: size, online: online);
 
   IconData _platformIconData(String platform) {
     if (platform == kPeerPlatformMacOS) return Icons.apple;
@@ -1240,10 +1488,128 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
     );
   }
 
-  Widget _buildDetail(BuildContext context, Peer p, bool inAb) {
-    final online = _isOnline(p);
-    final muted = Theme.of(context).textTheme.bodySmall?.color;
+  /// The selected device: its screen, what can be done with it, facts on request.
+  Widget _buildStage(BuildContext context, Peer p, bool inAb) {
+    final self = _isSelf(p);
+    final online = self || _isOnline(p);
     final canEdit = inAb && gFFI.abModel.current.canWrite();
+    final computer = p.platform != kPeerPlatformAndroid;
+    final shot = _screens[p.id] ?? _thumbs[p.id];
+    final Widget picture;
+    if (self) {
+      picture = QcNoPicture(
+          large: true,
+          icon: _platformIconData(p.platform),
+          title: translate('qc-this-device'));
+    } else if (!online) {
+      final seen = _lastSeen(p);
+      picture = QcNoPicture(
+          large: true,
+          title: translate('qc-not-on'),
+          hint: [
+            if (seen.isNotEmpty) seen,
+            if (computer) translate('qc-wake-tip'),
+          ].join('\n'));
+    } else if (shot == null) {
+      picture = QcNoPicture(
+          large: true,
+          icon: _platformIconData(p.platform),
+          title: inAb ? translate('qc-thumb-loading') : '');
+    } else {
+      picture = ColoredBox(
+        color: const Color(0xFF111C19),
+        child: Image.memory(shot.jpg,
+            fit: _infoOpen ? BoxFit.cover : BoxFit.contain,
+            alignment: _infoOpen ? Alignment.topCenter : Alignment.center,
+            filterQuality: FilterQuality.medium,
+            gaplessPlayback: true),
+      );
+    }
+    QcAction power(IconData icon, String label, String action) => QcAction(
+        icon, translate(label), () => _power(p, action, label),
+        busy: _busy.contains('${p.id}/$action'));
+    final waking = _busy.contains('${p.id}/wake');
+    return QcStage(
+      screen: QcScreen(
+        onTap: self || !online ? null : () => connect(context, p.id),
+        tooltip: self || !online ? null : translate('qc-thumb-click'),
+        child: picture,
+      ),
+      name: _name(p),
+      nameTrailing: Padding(
+        padding: const EdgeInsets.only(left: 6),
+        child: QcIconButton(Icons.edit_outlined, translate('qc-edit-remark'),
+            () => _editRemark(p, canEdit),
+            size: 16),
+      ),
+      online: online,
+      statusText: translate(online ? 'Online' : 'Offline'),
+      facts: online ? _facts(p) : [QcFact(formatID(p.id))],
+      actions: [
+        if (online && !self)
+          [
+            QcAction(Icons.drive_file_move_outlined, translate('qc-file'),
+                () => connect(context, p.id, isFileTransfer: true)),
+            QcAction(Icons.terminal_outlined, translate('Terminal'),
+                () => connect(context, p.id, isTerminal: true)),
+            if (p.platform == kPeerPlatformWindows ||
+                p.platform == kPeerPlatformLinux)
+              QcAction(Icons.videocam_outlined, translate('qc-camera'),
+                  () => connect(context, p.id, isViewCamera: true)),
+          ],
+        if (online && !self && computer)
+          [
+            power(Icons.lock_outlined, 'Lock screen', 'lock'),
+            power(Icons.restart_alt_outlined, 'Restart', 'restart'),
+            power(Icons.power_settings_new_outlined, 'Shut down', 'shutdown'),
+          ],
+        [
+          if (!inAb && !self && gFFI.userModel.isLogin)
+            QcAction(Icons.add_rounded, translate('qc-add'), () => _addToMine(p)),
+          QcAction(
+              _infoOpen ? Icons.expand_less_outlined : Icons.expand_more_outlined,
+              translate('qc-info'),
+              () => setState(() => _infoOpen = !_infoOpen),
+              active: _infoOpen),
+        ],
+      ],
+      mainButton: self
+          ? QcMainButton(Icons.settings_outlined, translate('Settings'),
+              DesktopTabPage.onAddSetting)
+          : online || !computer
+              ? QcMainButton(Icons.desktop_windows_outlined,
+                  translate('Remote control'), () => connect(context, p.id))
+              : QcMainButton(
+                  Icons.power_settings_new_outlined,
+                  translate('Wake up remote device'),
+                  () => _power(p, 'wake', 'Wake up remote device'),
+                  busy: waking),
+      info: _infoOpen ? _buildInfo(context, p, online) : null,
+    );
+  }
+
+  /// CPU, memory, network, temperature in words; a colour only when something is wrong.
+  List<QcFact> _facts(Peer p) {
+    final st = _ips[p.id]?['stats'];
+    if (st is! Map) return [QcFact(formatID(p.id))];
+    double n(String k) => (st[k] as num?)?.toDouble() ?? 0;
+    final cpu = n('cpu').clamp(0, 100).round();
+    final mem = n('mem_total') > 0
+        ? (n('mem') / n('mem_total') * 100).clamp(0, 100).round()
+        : null;
+    final temp = (st['temp'] as num?)?.round();
+    final disk = n('disk_total') > 0 ? n('disk_free') / n('disk_total') : 1.0;
+    return [
+      QcFact('CPU $cpu%', cpu >= 90),
+      if (mem != null) QcFact('${translate('qc-stat-mem')} $mem%', mem >= 90),
+      QcFact('↓${_qcShortRate(n('rx'))} ↑${_qcShortRate(n('tx'))}'),
+      if (temp != null) QcFact('$temp℃', temp >= 85),
+      if (disk < 0.1)
+        QcFact('${translate('qc-disk-left')} ${_qcGb(n('disk_free'))}G', true),
+    ];
+  }
+
+  Widget _buildInfo(BuildContext context, Peer p, bool online) {
     final lanIp = _lanIp(p);
     final isLan = _isLan(p);
     final vpnClock = _vpnClock(p);
@@ -1271,7 +1637,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
               : '${clock['applied'] ?? ''}'.isNotEmpty
                   ? 'qc-clock-follow'
                   : 'qc-clock-pending';
-      clockText = '${clock['tz']} · ${translate(state)}';
+      clockText = '${clock['tz']}';
       final skew = clock['skew'];
       final fixed = clock['fixed'] is List
           ? (clock['fixed'] as List)
@@ -1279,239 +1645,62 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
               .join('、')
           : '';
       clockHint = [
+        translate(state),
         if (skew is num)
           '${translate('qc-clock-skew')} ${(skew.abs() / 1000).toStringAsFixed(1)} s',
         if (fixed.isNotEmpty) '${translate('qc-clock-fixed')}：$fixed',
-        if ('${clock['tz_err'] ?? ''}'.isNotEmpty) '${clock['tz_err']}',
+        if (tzErr.isNotEmpty) tzErr,
       ].join(' · ');
     }
-    final system = [
-      if (p.platform.isNotEmpty) p.platform,
-      if (p.username.isNotEmpty || p.hostname.isNotEmpty)
-        [p.username, p.hostname].where((e) => e.isNotEmpty).join('@'),
-    ].join(' · ');
-    final desktopPeer = p.platform == kPeerPlatformWindows ||
-        p.platform == kPeerPlatformMacOS ||
-        p.platform == kPeerPlatformLinux ||
-        p.platform.isEmpty;
-    final line = Theme.of(context).dividerColor.withOpacity(0.6);
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
-      children: [
-        // Device header with the main action.
-        QcDetailHeader(
-          avatar: _avatar(context, p, 56, online),
-          name: _name(p),
-          idText: formatID(p.id),
-          online: online,
-          idTrailing: IconButton(
-            tooltip: translate('Copy'),
-            visualDensity: VisualDensity.compact,
-            icon: Icon(Icons.copy_rounded, size: 14, color: muted),
-            onPressed: () {
-              Clipboard.setData(ClipboardData(text: p.id));
-              showToast(translate('Copied'));
-            },
-          ),
-          editButton: IconButton(
-            tooltip: translate('qc-edit-remark'),
-            visualDensity: VisualDensity.compact,
-            icon: Icon(Icons.edit_rounded, size: 15, color: muted),
-            onPressed: () => _editRemark(p, canEdit),
-          ),
-          chips: [
-            if (_isSelf(p))
-              _chip(translate('qc-this-device'), QcPalette.of(context).amber,
-                  icon: Icons.person_pin_circle_rounded),
-            _chip(
-                online
-                    ? translate('Online')
-                    : [translate('Offline'), _lastSeen(p)]
-                        .where((e) => e.isNotEmpty)
-                        .join(' · '),
-                online ? QcPalette.of(context).online : Colors.grey),
-            if (isLan)
-              _chip(translate('qc-lan'), QcPalette.of(context).brand,
-                  icon: Icons.lan_rounded),
-            if (inAb) _chip(translate('My devices'), const Color(0xFF5B6B9A)),
-          ],
-          action: ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: QcPalette.of(context).brand,
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
-              shape:
-                  RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-            ),
-            icon: const Icon(Icons.desktop_windows_rounded, size: 18),
-            label: Text(translate('Remote control'),
-                style: const TextStyle(fontWeight: FontWeight.w700)),
-            onPressed: () => connect(context, p.id),
-          ),
-        ),
-        if (!inAb && gFFI.userModel.isLogin)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: TextButton.icon(
-              icon: const Icon(Icons.add_rounded, size: 18),
-              label: Text(translate('qc-add-to-my-devices')),
-              onPressed: () => _addToMine(p),
-            ),
-          ).paddingOnly(top: 6),
-        const SizedBox(height: 16),
-        // Facts about the device, with its current screen on the right when there is room.
-        LayoutBuilder(builder: (context, box) {
-          final info = Container(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-          decoration: qcCard(context),
-          child: Column(children: _divided(line, [
-            // The device code is in the header (with its copy button).
-            if (lanIp.isNotEmpty) ...[
-              _infoRow(context, Icons.lan_rounded, translate('qc-lan-ip'), lanIp,
-                  copy: lanIp,
-                  accent: isLan,
-                  hint: isLan ? translate('qc-lan-same-tip') : null),
-            ],
-            if (pub.isNotEmpty) ...[
-              _infoRow(context, Icons.public_rounded, translate('qc-public-ip'),
-                  pub,
-                  copy: pub,
-                  hint: pubHint.isEmpty ? null : pubHint),
-            ],
-            if (clockText.isNotEmpty) ...[
-              _infoRow(context, Icons.schedule_rounded, translate('qc-clock'),
-                  clockText,
-                  hint: clockHint.isEmpty ? null : clockHint,
-                  trailing: online
-                      ? TextButton(
-                          onPressed: () => _clockApply(p),
-                          child: Text(translate('qc-clock-apply'),
-                              style: const TextStyle(fontSize: 12)),
-                        )
-                      : null),
-            ],
-            if (system.isNotEmpty) ...[
-              _infoRow(context, Icons.computer_rounded, translate('System'), system),
-            ],
-            if (p.note.isNotEmpty) ...[
-              _infoRow(context, Icons.sticky_note_2_outlined, translate('qc-note'),
-                  p.note),
-            ],
-          ])),
-          );
-          if (!online || _isSelf(p) || box.maxWidth < 680) return info;
-          return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Expanded(child: info),
-            const SizedBox(width: 14),
-            SizedBox(
-                width: (box.maxWidth * 0.36).clamp(240.0, 380.0),
-                child: _detailScreen(context, p)),
-          ]);
-        }),
-        if (online) ...[
-          const SizedBox(height: 22),
-          _sectionTitle(context, translate('qc-run-status')),
-          const SizedBox(height: 10),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-            decoration: qcCard(context),
-            child: _ips[p.id]?['stats'] is Map
-                ? qcStatsGauges(context, _ips[p.id]!['stats'] as Map)
-                : Text(translate('qc-stats-wait'),
-                        style: TextStyle(fontSize: 12, color: muted))
-                    .paddingSymmetric(vertical: 6),
-          ),
-        ],
-        const SizedBox(height: 22),
-        _sectionTitle(context, translate('qc-more-ways')),
-        const SizedBox(height: 10),
-        Wrap(spacing: 10, runSpacing: 10, children: [
-          _tile(Icons.drive_file_move_rounded, 'File transfer',
-              () => connect(context, p.id, isFileTransfer: true)),
-          _tile(Icons.terminal_rounded, 'Terminal',
-              () => connect(context, p.id, isTerminal: true)),
-          if (p.platform == kPeerPlatformWindows ||
-              p.platform == kPeerPlatformLinux)
-            _tile(Icons.videocam_rounded, 'View camera',
-                () => connect(context, p.id, isViewCamera: true)),
-        ]),
-        if (desktopPeer) ...[
-          const SizedBox(height: 22),
-          _sectionTitle(context, translate('Power')),
-          const SizedBox(height: 10),
-          if (online)
-            Wrap(spacing: 10, runSpacing: 10, children: [
-              _powerButton(p, Icons.lock_rounded, 'Lock screen', 'lock'),
-              _powerButton(p, Icons.restart_alt_rounded, 'Restart', 'restart'),
-              _powerButton(
-                  p, Icons.power_settings_new_rounded, 'Shut down', 'shutdown',
-                  danger: true),
-            ])
-          else ...[
-            _powerButton(p, Icons.power_rounded, 'Wake up remote device', 'wake',
-                primary: true),
-            const SizedBox(height: 8),
-            Text(translate('qc-wake-tip'),
-                style: TextStyle(fontSize: 12, color: muted)),
-          ],
-        ],
-      ],
-    );
-  }
-
-  Widget _chip(String text, Color color, {IconData? icon}) =>
-      QcChip(text, color, icon: icon);
-
-  /// Rows with a hairline between them.
-  List<Widget> _divided(Color line, List<Widget> rows) => [
-        for (var i = 0; i < rows.length; i++) ...[
-          if (i > 0) Divider(height: 1, color: line),
-          rows[i],
-        ]
-      ];
-
-  /// Latest screenshot of the selected device; click to start remote control.
-  Widget _detailScreen(BuildContext context, Peer p) {
-    final muted = Theme.of(context).textTheme.bodySmall?.color;
-    final thumb = _thumbs[p.id];
-    final age = thumb == null
-        ? null
-        : DateTime.now()
-            .difference(DateTime.fromMillisecondsSinceEpoch(thumb.t * 1000))
-            .inSeconds;
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      Tooltip(
-        message: translate('qc-thumb-click'),
-        child: Material(
-          color: QcPalette.of(context).card,
-          shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(14),
-              side: BorderSide(color: QcPalette.of(context).line)),
-          clipBehavior: Clip.antiAlias,
-          child: InkWell(
-            onTap: () => connect(context, p.id),
-            child: AspectRatio(
-              aspectRatio: 16 / 10,
-              child: thumb != null
-                  ? Image.memory(thumb.jpg, fit: BoxFit.cover, gaplessPlayback: true)
-                  : Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                      const Icon(Icons.hourglass_top_rounded,
-                          size: 26, color: MyTheme.accent),
-                      const SizedBox(height: 6),
-                      Text(translate('qc-thumb-loading'),
-                          style: TextStyle(fontSize: 12, color: muted)),
-                    ]),
-            ),
-          ),
-        ),
-      ),
-      if (age != null)
-        Text(
-          age < 60
-              ? translate('qc-thumb-recent')
-              : '${age ~/ 60} ${translate('qc-minutes-ago')}',
-          textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 12, color: muted),
-        ).paddingOnly(top: 6),
+    final st = _ips[p.id]?['stats'];
+    double n(String k) => st is Map ? (st[k] as num?)?.toDouble() ?? 0 : 0;
+    Widget copy(String v) => QcIconButton(
+        Icons.content_copy_outlined, translate('Copy'), () => _copy(v),
+        size: 14);
+    final self = _isSelf(p);
+    final server = gFFI.serverModel;
+    final oneTime = self &&
+        !bind.isOutgoingOnly() &&
+        server.approveMode != 'click' &&
+        server.verificationMethod != kUsePermanentPassword;
+    return QcInfoGrid([
+      QcInfoItem(translate('qc-device-id'), formatID(p.id),
+          trailing: copy(p.id)),
+      if (oneTime)
+        QcInfoItem(
+            translate('One-time Password'), server.serverPasswd.text,
+            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+              copy(server.serverPasswd.text),
+              QcIconButton(Icons.refresh_rounded, translate('Refresh Password'),
+                  () => bind.mainUpdateTemporaryPassword(),
+                  size: 16),
+            ])),
+      if (lanIp.isNotEmpty)
+        QcInfoItem(translate('qc-lan-ip'), lanIp,
+            hint: isLan ? translate('qc-lan-same-tip') : null,
+            trailing: copy(lanIp)),
+      if (pub.isNotEmpty)
+        QcInfoItem(translate('qc-public-ip'), pub,
+            hint: pubHint, trailing: copy(pub)),
+      if (p.platform.isNotEmpty)
+        QcInfoItem(translate('System'), p.platform,
+            hint: [p.username, p.hostname].where((e) => e.isNotEmpty).join('@')),
+      if (n('mem_total') > 0)
+        QcInfoItem(translate('qc-stat-mem'),
+            '${_qcGb(n('mem'))} / ${_qcGb(n('mem_total'))} G'),
+      if (n('disk_total') > 0)
+        QcInfoItem(translate('qc-disk-left'),
+            '${_qcGb(n('disk_free'))} / ${_qcGb(n('disk_total'))} G'),
+      if (clockText.isNotEmpty)
+        QcInfoItem(translate('qc-clock'), clockText,
+            hint: clockHint,
+            trailing: online
+                ? QcIconButton(Icons.sync_rounded, translate('qc-clock-apply'),
+                    () => _clockApply(p),
+                    size: 16)
+                : null),
+      if (p.tags.isNotEmpty) QcInfoItem(translate('Tags'), p.tags.join('、')),
+      if (p.note.isNotEmpty) QcInfoItem(translate('qc-note'), p.note),
     ]);
   }
 
@@ -1530,77 +1719,6 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
           : '${translate('Failed')}: ${translate(err)}');
     }
   }
-
-  Widget _infoRow(BuildContext context, IconData icon, String label, String value,
-      {String? copy, bool accent = false, String? hint, Widget? trailing}) {
-    final muted = QcPalette.of(context).muted;
-    return QcInfoRow(
-      icon: icon,
-      label: label,
-      value: value,
-      hint: hint,
-      accent: accent,
-      trailing: trailing ??
-          (copy == null
-              ? null
-              : IconButton(
-                  tooltip: translate('Copy'),
-                  visualDensity: VisualDensity.compact,
-                  icon: Icon(Icons.copy_rounded, size: 15, color: muted),
-                  onPressed: () {
-                    Clipboard.setData(ClipboardData(text: copy));
-                    showToast(translate('Copied'));
-                  },
-                )),
-    );
-  }
-
-  Widget _tile(IconData icon, String label, VoidCallback onTap) {
-    final c = QcPalette.of(context);
-    return Material(
-      color: c.card,
-      shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(12),
-          side: BorderSide(color: c.line)),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        hoverColor: c.brand.withOpacity(0.06),
-        onTap: onTap,
-        child: Row(mainAxisSize: MainAxisSize.min, children: [
-          Icon(icon, size: 18, color: MyTheme.accent),
-          const SizedBox(width: 8),
-          Text(translate(label),
-              style: TextStyle(
-                  fontSize: 13, fontWeight: FontWeight.w600, color: c.ink)),
-        ]).paddingSymmetric(horizontal: 16, vertical: 12),
-      ),
-    );
-  }
-
-  Widget _powerButton(Peer p, IconData icon, String label, String action,
-      {bool primary = false, bool danger = false}) {
-    final busy = _busy.contains('${p.id}/$action');
-    final child = busy
-        ? const SizedBox(
-            width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-        : Icon(icon, size: 18);
-    final onPressed = busy ? null : () => _power(p, action, label);
-    return primary
-        ? ElevatedButton.icon(
-            onPressed: onPressed, icon: child, label: Text(translate(label)))
-        : OutlinedButton.icon(
-            style: danger
-                ? OutlinedButton.styleFrom(
-                    foregroundColor: const Color(0xFFD9534F),
-                    side: BorderSide(
-                        color: const Color(0xFFD9534F).withOpacity(0.4)))
-                : null,
-            onPressed: onPressed,
-            icon: child,
-            label: Text(translate(label)));
-  }
-
-  Widget _sectionTitle(BuildContext context, String text) => QcSectionTitle(text);
 
   Future<void> _power(Peer p, String action, String label) async {
     if (action == 'restart' || action == 'shutdown') {

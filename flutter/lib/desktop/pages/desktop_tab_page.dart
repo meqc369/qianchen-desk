@@ -3,6 +3,8 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
+import 'package:flutter_hbb/desktop/widgets/qianchen_devices.dart';
+import 'package:flutter_hbb/desktop/widgets/qianchen_stage.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -94,18 +96,28 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
     final tabWidget = Container(
         child: Scaffold(
             backgroundColor: Theme.of(context).colorScheme.background,
-            body: DesktopTab(
-              controller: tabController,
-              tail: Offstage(
-                offstage: bind.isIncomingOnly() || bind.isDisableSettings(),
-                child: ActionIcon(
-                  message: 'Settings',
-                  icon: IconFont.menu,
-                  onTap: DesktopTabPage.onAddSetting,
-                  isClose: false,
+            body: Stack(children: [
+              // Qianchen Desk: behind the title bar as well, so the window is one surface.
+              if (!bind.isIncomingOnly())
+                Positioned.fill(
+                    child: Obx(() => qcClassicView.value
+                        ? const SizedBox.shrink()
+                        : ValueListenableBuilder(
+                            valueListenable: qcAmbientScreen,
+                            builder: (_, jpg, __) => QcAmbient(jpg: jpg)))),
+              DesktopTab(
+                controller: tabController,
+                tail: Offstage(
+                  offstage: bind.isIncomingOnly() || bind.isDisableSettings(),
+                  child: ActionIcon(
+                    message: 'Settings',
+                    icon: IconFont.menu,
+                    onTap: DesktopTabPage.onAddSetting,
+                    isClose: false,
+                  ),
                 ),
               ),
-            )));
+            ])));
     return isMacOS || kUseCompatibleUiMode
         ? tabWidget
         : Obx(

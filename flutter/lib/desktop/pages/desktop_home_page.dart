@@ -64,16 +64,35 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   Widget build(BuildContext context) {
     super.build(context);
     final isIncomingOnly = bind.isIncomingOnly();
+    if (isIncomingOnly) {
+      return _buildBlock(
+          child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [buildLeftPane(context)]));
+    }
+    // Qianchen Desk: the device panel takes the whole window, this computer included.
     return _buildBlock(
-        child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        buildLeftPane(context),
-        if (!isIncomingOnly) const VerticalDivider(width: 1),
-        if (!isIncomingOnly) Expanded(child: buildRightPane(context)),
-      ],
-    ));
+        child: Obx(() => Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (qcClassicView.value) ...[
+                  buildLeftPane(context),
+                  const VerticalDivider(width: 1),
+                ],
+                Expanded(
+                    key: const ValueKey('right-pane'),
+                    child: buildRightPane(context)),
+              ],
+            )));
   }
+
+  Widget _buildNotices(BuildContext context) => Column(children: [
+        if (!bind.isOutgoingOnly()) buildPresetPasswordWarning(),
+        Obx(() => _qcNewBuild.value.isEmpty
+            ? const SizedBox.shrink()
+            : _buildQcUpdateCard(context)),
+        Obx(() => buildHelpCards(stateGlobal.updateUrl.value)),
+      ]);
 
   Widget _buildBlock({required Widget child}) {
     return buildRemoteBlock(
@@ -320,8 +339,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
 
   buildRightPane(BuildContext context) {
     return Container(
-      color: Theme.of(context).scaffoldBackgroundColor,
-      child: ConnectionPage(),
+      color: qcClassicView.value
+          ? Theme.of(context).scaffoldBackgroundColor
+          : Colors.transparent,
+      child: ConnectionPage(notices: _buildNotices(context)),
     );
   }
 
