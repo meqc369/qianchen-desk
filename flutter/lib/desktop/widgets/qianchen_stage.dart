@@ -11,14 +11,12 @@ import 'qianchen_style.dart';
 
 class QcStageColors {
   final bool dark;
-  final Color ground, rail, veil, ink, muted, field, hover, button, onButton;
+  final Color ground, rail, ink, muted, field, hover, button, onButton;
   final Color online, offline, warn, shadow;
-  final double ambient;
   const QcStageColors._(
       this.dark,
       this.ground,
       this.rail,
-      this.veil,
       this.ink,
       this.muted,
       this.field,
@@ -28,14 +26,12 @@ class QcStageColors {
       this.online,
       this.offline,
       this.warn,
-      this.shadow,
-      this.ambient);
+      this.shadow);
 
   static const light = QcStageColors._(
       false,
       Color(0xFFE9F0EE),
       Color(0x8CF4F8F7),
-      Color(0x00000000),
       Color(0xFF10231F),
       Color(0xFF445752),
       Color(0x9EFFFFFF),
@@ -45,13 +41,11 @@ class QcStageColors {
       Color(0xFF16AE6B),
       Color(0xFF8B9693),
       Color(0xFFB4530F),
-      Color(0x6B0A2A2C),
-      0.42);
+      Color(0x6B0A2A2C));
   static const dark_ = QcStageColors._(
       true,
       Color(0xFF0D1513),
       Color(0xB30D1513),
-      Color(0x990A110F),
       Color(0xFFE6F0ED),
       Color(0xFFA1AFAB),
       Color(0x14FFFFFF),
@@ -61,8 +55,7 @@ class QcStageColors {
       Color(0xFF43D38E),
       Color(0xFF6E7976),
       Color(0xFFF0A860),
-      Color(0xCC000504),
-      0.85);
+      Color(0xCC000504));
 
   static QcStageColors of(BuildContext context) =>
       Theme.of(context).brightness == Brightness.dark ? dark_ : light;
@@ -85,68 +78,126 @@ TextStyle qcText(double size, Color color,
 /// Width of the device column. Its tint is part of [QcAmbient], so it reaches the top edge.
 const double kQcRailWidth = 276;
 
-/// The remote screen's own colours, very soft, behind everything.
-class QcAmbient extends StatelessWidget {
+/// Width / height of a cell in the grid of all devices.
+const double kQcGridCellRatio = 1.32;
+
+/// Width / height from a JPEG's header, null when it is not one.
+double? qcJpegRatio(Uint8List b) {
+  var i = 2;
+  while (i + 9 < b.length && b[i] == 0xFF) {
+    final m = b[i + 1];
+    if (m == 0xFF) {
+      i++;
+      continue;
+    }
+    if (m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC) {
+      final h = b[i + 5] << 8 | b[i + 6], w = b[i + 7] << 8 | b[i + 8];
+      return w > 0 && h > 0 ? w / h : null;
+    }
+    i += 2 + (b[i + 2] << 8 | b[i + 3]);
+  }
+  return null;
+}
+
+/// [ground] with a hint of the hue that dominates [rgba]. Its lightness stays, so text on
+/// it reads the same whatever the remote screen shows; a grey or white screen adds nothing.
+Color qcTint(Color ground, Uint8List rgba) {
+  double r = 0, g = 0, b = 0, sum = 0;
+  for (var i = 0; i + 3 < rgba.length; i += 4) {
+    final x = rgba[i], y = rgba[i + 1], z = rgba[i + 2];
+    final chroma = (max(x, max(y, z)) - min(x, min(y, z))) / 255;
+    r += x * chroma;
+    g += y * chroma;
+    b += z * chroma;
+    sum += chroma;
+  }
+  if (sum == 0) return ground;
+  final hue = HSLColor.fromColor(Color.fromARGB(
+      255, (r / sum).round(), (g / sum).round(), (b / sum).round()));
+  final base = HSLColor.fromColor(ground);
+  final amount = (sum / (rgba.length / 4) * 3).clamp(0.0, 1.0) *
+      min(1.0, hue.saturation * 2);
+  return Color.lerp(ground,
+      base.withHue(hue.hue).withSaturation(0.26).toColor(), amount * 0.75)!;
+}
+
+/// One calm colour behind everything, taken from the remote screen.
+class QcAmbient extends StatefulWidget {
   final Uint8List? jpg;
   const QcAmbient({super.key, this.jpg});
 
   @override
+  State<QcAmbient> createState() => _QcAmbientState();
+}
+
+class _QcAmbientState extends State<QcAmbient> {
+  Uint8List? _pixels;
+
+  @override
+  void initState() {
+    super.initState();
+    _sample();
+  }
+
+  @override
+  void didUpdateWidget(QcAmbient old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.jpg, widget.jpg)) _sample();
+  }
+
+  Future<void> _sample() async {
+    final jpg = widget.jpg;
+    Uint8List? px;
+    if (jpg != null) {
+      try {
+        final codec = await ui.instantiateImageCodec(jpg, targetWidth: 48);
+        final image = (await codec.getNextFrame()).image;
+        px = (await image.toByteData())?.buffer.asUint8List();
+        image.dispose();
+        codec.dispose();
+      } catch (_) {}
+    }
+    if (mounted && identical(jpg, widget.jpg)) setState(() => _pixels = px);
+  }
+
+  @override
   Widget build(BuildContext context) {
     final c = QcStageColors.of(context);
-    return RepaintBoundary(
-      child: Stack(fit: StackFit.expand, children: [
-        ColoredBox(color: c.ground),
-        AnimatedSwitcher(
-          duration: const Duration(milliseconds: 700),
-          switchInCurve: Curves.easeOutCubic,
-          layoutBuilder: (current, previous) => Stack(
-              fit: StackFit.expand,
-              children: [...previous, if (current != null) current]),
-          child: jpg == null
-              ? const SizedBox.shrink()
-              : ClipRect(
-                  key: ValueKey(jpg.hashCode),
-                  child: CustomPaint(
-                    foregroundPainter: c.dark ? null : _KeepLight(c.ground),
-                    child: Opacity(
-                      opacity: c.ambient,
-                      child: ImageFiltered(
-                        imageFilter: ui.ImageFilter.blur(
-                            sigmaX: 90, sigmaY: 90, tileMode: TileMode.clamp),
-                        // A few pixels are enough: it is blurred away anyway.
-                        child: Image.memory(jpg!,
-                            fit: BoxFit.cover,
-                            cacheWidth: 48,
-                            gaplessPlayback: true,
-                            errorBuilder: (_, __, ___) =>
-                                const SizedBox.shrink()),
-                      ),
-                    ),
-                  ),
-                ),
-        ),
-        Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          SizedBox(width: kQcRailWidth, child: ColoredBox(color: c.rail)),
-          Expanded(child: ColoredBox(color: c.veil)),
-        ]),
-      ]),
+    final px = _pixels;
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 700),
+      curve: Curves.easeOutCubic,
+      color: px == null ? c.ground : qcTint(c.ground, px),
+      alignment: Alignment.centerLeft,
+      child: SizedBox(
+          width: kQcRailWidth,
+          height: double.infinity,
+          child: ColoredBox(color: c.rail)),
     );
   }
 }
 
-/// Light theme: take the hue of the screen but keep the ground's own lightness, so a dark
-/// screen does not turn the window grey.
-class _KeepLight extends CustomPainter {
-  final Color ground;
-  _KeepLight(this.ground);
+/// Lets a list fade out at its edges, so it is clear that it goes on.
+class QcFadeEdges extends StatelessWidget {
+  final Widget child;
+  const QcFadeEdges({super.key, required this.child});
+
   @override
-  void paint(Canvas canvas, Size size) => canvas.drawRect(
-      Offset.zero & size,
-      Paint()
-        ..color = ground
-        ..blendMode = BlendMode.luminosity);
-  @override
-  bool shouldRepaint(_KeepLight old) => old.ground != ground;
+  Widget build(BuildContext context) => ShaderMask(
+        blendMode: BlendMode.dstIn,
+        shaderCallback: (r) => LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          stops: [0, 10 / max(r.height, 80), 1 - 32 / max(r.height, 80), 1],
+          colors: const [
+            Color(0x00000000),
+            Color(0xFF000000),
+            Color(0xFF000000),
+            Color(0x00000000)
+          ],
+        ).createShader(r),
+        child: child,
+      );
 }
 
 /// Button feedback shared by every quiet control: hover tint, focus ring, tooltip.
@@ -212,8 +263,9 @@ class QcIconButton extends StatelessWidget {
   final String tooltip;
   final VoidCallback? onTap;
   final double size;
+  final double box;
   const QcIconButton(this.icon, this.tooltip, this.onTap,
-      {super.key, this.size = 19});
+      {super.key, this.size = 19, this.box = 30});
 
   @override
   Widget build(BuildContext context) => QcTap(
@@ -221,8 +273,8 @@ class QcIconButton extends StatelessWidget {
         onTap: onTap,
         radius: 8,
         child: SizedBox(
-            width: 30,
-            height: 30,
+            width: box,
+            height: box,
             child:
                 Icon(icon, size: size, color: QcStageColors.of(context).muted)),
       );
@@ -258,8 +310,9 @@ class QcRailHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = QcStageColors.of(context);
-    final row = SizedBox(
+    final row = Container(
       height: 32,
+      padding: const EdgeInsets.only(left: 10, right: 4),
       child: Row(children: [
         if (dot != null) ...[QcDot(dot!), const SizedBox(width: 8)],
         Expanded(
@@ -338,7 +391,8 @@ class QcNoPicture extends StatelessWidget {
       );
 }
 
-/// An online device: its live screen with the name below. [compact] is the two-column form.
+/// An online device: its live screen with the name below. [compact] is the two-column form,
+/// [inCell] the one with a fixed height, where a tall screen gets smaller to fit.
 class QcScreenTile extends StatelessWidget {
   final Uint8List? jpg;
   final IconData placeholder;
@@ -346,6 +400,7 @@ class QcScreenTile extends StatelessWidget {
   final String idText;
   final bool selected;
   final bool compact;
+  final bool inCell;
   final VoidCallback onTap;
   final VoidCallback? onDoubleTap;
   final GestureTapDownCallback? onSecondaryTapDown;
@@ -357,6 +412,7 @@ class QcScreenTile extends StatelessWidget {
       required this.idText,
       required this.selected,
       required this.compact,
+      this.inCell = false,
       required this.onTap,
       this.onDoubleTap,
       this.onSecondaryTapDown});
@@ -365,6 +421,40 @@ class QcScreenTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = QcStageColors.of(context);
     final r = compact ? 7.0 : 10.0;
+    // The ring sits outside the picture, with a gap, so it never covers it.
+    final picture = AnimatedContainer(
+      duration: const Duration(milliseconds: 160),
+      curve: Curves.easeOutCubic,
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(r + 5),
+        border: Border.all(
+            width: 2, color: selected ? c.ink : c.ink.withOpacity(0)),
+      ),
+      child: Container(
+        foregroundDecoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(r),
+            border: Border.all(color: c.ink.withOpacity(0.12))),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(r),
+          child: AspectRatio(
+            aspectRatio: ((jpg == null ? null : qcJpegRatio(jpg!)) ?? 16 / 9)
+                .clamp(1.25, 2.4),
+            child: jpg == null
+                ? QcNoPicture(icon: placeholder)
+                : ColoredBox(
+                    color: const Color(0xFF111C19),
+                    child: Image.memory(jpg!,
+                        fit: BoxFit.contain,
+                        filterQuality: FilterQuality.medium,
+                        gaplessPlayback: true,
+                        errorBuilder: (_, __, ___) =>
+                            QcNoPicture(icon: placeholder)),
+                  ),
+          ),
+        ),
+      ),
+    );
     return Semantics(
       button: true,
       selected: selected,
@@ -385,33 +475,7 @@ class QcScreenTile extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                // The ring sits outside the picture, with a gap, so it never covers it.
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 160),
-                  curve: Curves.easeOutCubic,
-                  padding: const EdgeInsets.all(3),
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(r + 5),
-                    border: Border.all(
-                        width: 2,
-                        color: selected ? c.ink : c.ink.withOpacity(0)),
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(r),
-                    child: AspectRatio(
-                      aspectRatio: 16 / 10,
-                      child: jpg == null
-                          ? QcNoPicture(icon: placeholder)
-                          : Image.memory(jpg!,
-                              fit: BoxFit.cover,
-                              alignment: Alignment.topCenter,
-                              filterQuality: FilterQuality.medium,
-                              gaplessPlayback: true,
-                              errorBuilder: (_, __, ___) =>
-                                  QcNoPicture(icon: placeholder)),
-                    ),
-                  ),
-                ),
+                if (inCell) Flexible(child: picture) else picture,
                 Padding(
                   padding: EdgeInsets.fromLTRB(5, compact ? 3 : 5, 5, 4),
                   child: Row(children: [
@@ -419,6 +483,12 @@ class QcScreenTile extends StatelessWidget {
                         child: Text(name,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
+                            // One line height for Chinese and Latin names alike.
+                            strutStyle: StrutStyle(
+                                fontFamily: kQcFont,
+                                fontSize: compact ? 13 : 14.5,
+                                height: 1.4,
+                                forceStrutHeight: true),
                             style: qcText(compact ? 13 : 14.5, c.ink,
                                 weight: FontWeight.w600))),
                     if (!compact) ...[
@@ -651,7 +721,8 @@ class QcStage extends StatelessWidget {
   final List<QcFact> facts;
   final List<List<Widget>> actions; // groups, separated by space
   final Widget mainButton;
-  final Widget? info; // unfolds under the actions
+  final Widget? info; // floats over the corner of the screen
+  final double ratio; // of the remote screen
   const QcStage(
       {super.key,
       required this.screen,
@@ -662,14 +733,23 @@ class QcStage extends StatelessWidget {
       required this.facts,
       required this.actions,
       required this.mainButton,
-      this.info});
+      this.info,
+      this.ratio = 16 / 9});
 
   @override
   Widget build(BuildContext context) {
     final c = QcStageColors.of(context);
     return LayoutBuilder(builder: (context, box) {
-      final narrow = box.maxWidth < 1000;
       final side = box.maxWidth < 900 ? 28.0 : 48.0;
+      const top = 28.0, gap = 28.0, bottom = 32.0;
+      final maxW = box.maxWidth - side * 2;
+      final r = ratio.clamp(1.2, 2.4);
+      // The screen is as large as the window allows, in its own proportions.
+      double fit(double captionHeight) => min(
+          max(box.maxHeight - top - gap - captionHeight - bottom, 200.0),
+          maxW / r);
+      // Caption in two lines when one would stick out beside the screen (4:3, small window).
+      final narrow = box.maxWidth < 1000 || fit(60) * r < 940;
       final status = DefaultTextStyle(
         style: qcText(13.5, c.muted, height: 1.4),
         child: Wrap(
@@ -740,30 +820,30 @@ class QcStage extends StatelessWidget {
               const SizedBox(width: 28),
               mainButton,
             ]);
-      final captionHeight = narrow ? 126.0 : 60.0;
-      const top = 28.0, gap = 28.0, bottom = 32.0;
-      final infoOpen = info != null;
-      final freeH = box.maxHeight - top - gap - captionHeight - bottom;
-      final maxW = box.maxWidth - side * 2;
-      // The screen is as large as the window allows; the caption shares its width.
-      final full = min(max(freeH, 200.0), maxW * 10 / 16);
-      final h = infoOpen ? max(200.0, full - 200) : full;
-      final w = min(maxW, max(full * 16 / 10, min(maxW, 620.0)));
+      final h = fit(narrow ? 126 : 60);
+      final w = h * r;
+      final captionW = min(maxW, max(w, 620.0));
       final body = Column(mainAxisSize: MainAxisSize.min, children: [
-        SizedBox(width: w, height: h, child: screen),
-        const SizedBox(height: gap),
-        SizedBox(width: w, child: caption),
-        AnimatedSize(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          alignment: Alignment.topCenter,
-          child: infoOpen
-              ? SizedBox(
-                  width: w,
-                  child: Padding(
-                      padding: const EdgeInsets.only(top: 24), child: info))
-              : SizedBox(width: w),
+        SizedBox(
+          width: w,
+          height: h,
+          child: Stack(fit: StackFit.expand, children: [
+            screen,
+            Positioned(
+              right: 12,
+              bottom: 12,
+              width: min(560, w - 24),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(maxHeight: h - 24),
+                child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 160),
+                    child: info ?? const SizedBox.shrink()),
+              ),
+            ),
+          ]),
         ),
+        const SizedBox(height: gap),
+        SizedBox(width: captionW, child: caption),
       ]);
       return SingleChildScrollView(
         padding: const EdgeInsets.only(top: top, bottom: bottom),
@@ -796,13 +876,16 @@ class QcInfoItem extends StatelessWidget {
         children: [
           Text(label, style: qcText(12.5, c.muted, height: 1.4)),
           const SizedBox(height: 2),
-          Row(mainAxisSize: MainAxisSize.min, children: [
-            Flexible(
-                child: SelectableText(value,
-                    style: qcText(14, c.ink,
-                        weight: FontWeight.w600, height: 1.4))),
-            if (trailing != null) trailing!,
-          ]),
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 24),
+            child: Row(mainAxisSize: MainAxisSize.min, children: [
+              Flexible(
+                  child: SelectableText(value,
+                      style: qcText(14, c.ink,
+                          weight: FontWeight.w600, height: 1.4))),
+              if (trailing != null) ...[const SizedBox(width: 4), trailing!],
+            ]),
+          ),
           if (hint != null && hint!.isNotEmpty)
             Text(hint!, style: qcText(12.5, c.muted, height: 1.45)),
         ]);
@@ -824,4 +907,53 @@ class QcInfoGrid extends StatelessWidget {
             runSpacing: 18,
             children: [for (final i in items) SizedBox(width: w, child: i)]);
       });
+}
+
+/// Facts about the device, over the corner of its screen.
+class QcInfoPanel extends StatelessWidget {
+  final String title;
+  final String closeLabel;
+  final VoidCallback onClose;
+  final Widget child;
+  const QcInfoPanel(
+      {super.key,
+      required this.title,
+      required this.closeLabel,
+      required this.onClose,
+      required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = QcStageColors.of(context);
+    return DecoratedBox(
+      decoration:
+          BoxDecoration(borderRadius: BorderRadius.circular(12), boxShadow: [
+        BoxShadow(color: c.shadow, offset: const Offset(0, 12), blurRadius: 32)
+      ]),
+      child: Material(
+        color: c.ground,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 12, 12, 4),
+                child: Row(children: [
+                  Expanded(
+                      child: Text(title,
+                          style: qcText(15, c.ink, weight: FontWeight.w700))),
+                  QcIconButton(Icons.close_rounded, closeLabel, onClose),
+                ]),
+              ),
+              Flexible(
+                child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+                    child: child),
+              ),
+            ]),
+      ),
+    );
+  }
 }

@@ -754,6 +754,8 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
   List<Peer> _myDevices() =>
       gFFI.userModel.isLogin ? gFFI.abModel.currentAbPeers.toList() : [];
 
+  int _lastOnline(Peer p) => (_ips[p.id]?['last'] as num?)?.toInt() ?? 0;
+
   List<Peer> _filterSort(Iterable<Peer> peers) {
     final q = _search.text.trim().toLowerCase();
     final list = peers.where((p) {
@@ -766,6 +768,11 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
     list.sort((a, b) {
       final oa = _isOnline(a), ob = _isOnline(b);
       if (oa != ob) return oa ? -1 : 1;
+      if (!oa) {
+        // Offline: the one seen last comes first.
+        final d = _lastOnline(b).compareTo(_lastOnline(a));
+        if (d != 0) return d;
+      }
       return _name(a).toLowerCase().compareTo(_name(b).toLowerCase());
     });
     return list;
@@ -812,7 +819,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
           children: [
             Container(
               width: kQcRailWidth,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
+              padding: const EdgeInsets.symmetric(horizontal: 7),
               child: _buildRail(context, loggedIn, mine, recent, abPeers, self,
                   selected?.id ?? '', tags),
             ),
@@ -922,19 +929,21 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
           onSecondaryTapDown: (d) => _showItemMenu(context, p, d.globalPosition),
         );
     Widget inset(Widget w) =>
-        Padding(padding: const EdgeInsets.symmetric(horizontal: 5), child: w);
+        Padding(padding: const EdgeInsets.symmetric(horizontal: 10), child: w);
 
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       const SizedBox(height: 8),
       inset(_buildSearch(context, devices + others)),
       if (target != null) inset(_buildConnectRow(context, target)),
       Expanded(
-        child: ListView(padding: const EdgeInsets.only(top: 14), children: [
+        child: QcFadeEdges(
+            child: ListView(
+                padding: const EdgeInsets.only(top: 14, bottom: 32), children: [
           if (!loggedIn) inset(_buildLoginHint(context)),
           if (loggedIn && abPeers.isEmpty)
             _hint(context, translate('qc-no-devices-tip')),
           if (loggedIn)
-            inset(QcRailHeader(
+            QcRailHeader(
               text: [translate('Online'), if (_tag.isNotEmpty) _tag].join(' · '),
               count: online.length,
               dot: online.isEmpty ? c.offline : c.online,
@@ -945,36 +954,39 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
                     () => _setGrid(!_grid)),
                 _moreMenu(mine, tags),
               ],
-            )),
+            ),
           if (compact)
-            Wrap(children: [
-              for (final p in online) SizedBox(width: 126, child: tile(p)),
-            ])
+            Padding(
+              padding: const EdgeInsets.fromLTRB(5, 0, 5, 8),
+              child: Wrap(children: [
+                for (final p in online) SizedBox(width: 126, child: tile(p)),
+              ]),
+            )
           else
             for (final p in online)
-              Padding(padding: const EdgeInsets.only(bottom: 8), child: tile(p)),
+              Padding(
+                  padding: const EdgeInsets.fromLTRB(5, 0, 5, 8), child: tile(p)),
           if (offline.isNotEmpty) ...[
             const SizedBox(height: 4),
-            inset(QcRailHeader(
+            QcRailHeader(
               text: translate('Offline'),
               count: offline.length,
               expanded: offlineOpen,
               onTap: () => setState(() => _offlineExpanded = !offlineOpen),
-            )),
+            ),
             if (offlineOpen) ...offline.map(row),
           ],
           if (others.isNotEmpty) ...[
             const SizedBox(height: 4),
-            inset(QcRailHeader(
+            QcRailHeader(
               text: translate('Recent sessions'),
               count: others.length,
               expanded: recentOpen,
               onTap: () => setState(() => _recentExpanded = !recentOpen),
-            )),
+            ),
             if (recentOpen) ...others.map(row),
           ],
-          const SizedBox(height: 12),
-        ]),
+        ])),
       ),
       if (widget.notices != null)
         ConstrainedBox(
@@ -1090,7 +1102,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
                     ? 'qc-ready-fallback'
                     : 'not_ready_status';
         return Padding(
-          padding: const EdgeInsets.fromLTRB(5, 8, 5, 4),
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
           child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Padding(
                 padding: const EdgeInsets.only(top: 6), child: QcDot(c.warn)),
@@ -1121,7 +1133,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
             semantics: '${translate('qc-this-device')} ${_name(self)}',
             color: selectedId == self.id && !_grid ? c.hover : null,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(5, 6, 4, 6),
+              padding: const EdgeInsets.fromLTRB(10, 6, 4, 6),
               child: Row(children: [
                 ClipRRect(
                     borderRadius: BorderRadius.circular(8), child: loadIcon(34)),
@@ -1155,6 +1167,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
         QcIconButton(Icons.content_copy_outlined, translate('Copy'),
             () => _copy(self.id)),
         _selfMenu(context),
+        const SizedBox(width: 4),
       ]),
     );
   }
@@ -1223,7 +1236,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
       padding: const EdgeInsets.fromLTRB(40, 20, 40, 32),
       gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
           maxCrossAxisExtent: 340,
-          childAspectRatio: 1.32,
+          childAspectRatio: kQcGridCellRatio,
           mainAxisSpacing: 14,
           crossAxisSpacing: 14),
       itemCount: devices.length,
@@ -1239,6 +1252,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
           idText: online ? formatID(p.id) : _lastSeenShort(p),
           selected: false,
           compact: false,
+          inCell: true,
           onTap: () => _tap(p),
           onSecondaryTapDown: (d) => _showItemMenu(context, p, d.globalPosition),
         );
@@ -1519,8 +1533,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
       picture = ColoredBox(
         color: const Color(0xFF111C19),
         child: Image.memory(shot.jpg,
-            fit: _infoOpen ? BoxFit.cover : BoxFit.contain,
-            alignment: _infoOpen ? Alignment.topCenter : Alignment.center,
+            fit: BoxFit.contain,
             filterQuality: FilterQuality.medium,
             gaplessPlayback: true),
       );
@@ -1584,7 +1597,16 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
                   translate('Wake up remote device'),
                   () => _power(p, 'wake', 'Wake up remote device'),
                   busy: waking),
-      info: _infoOpen ? _buildInfo(context, p, online) : null,
+      ratio: online && !self && shot != null
+          ? qcJpegRatio(shot.jpg) ?? 16 / 9
+          : 16 / 9,
+      info: _infoOpen
+          ? QcInfoPanel(
+              title: translate('qc-info'),
+              closeLabel: translate('Close'),
+              onClose: () => setState(() => _infoOpen = false),
+              child: _buildInfo(context, p, online))
+          : null,
     );
   }
 
@@ -1656,7 +1678,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
     double n(String k) => st is Map ? (st[k] as num?)?.toDouble() ?? 0 : 0;
     Widget copy(String v) => QcIconButton(
         Icons.content_copy_outlined, translate('Copy'), () => _copy(v),
-        size: 14);
+        size: 14, box: 24);
     final self = _isSelf(p);
     final server = gFFI.serverModel;
     final oneTime = self &&
@@ -1673,7 +1695,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
               copy(server.serverPasswd.text),
               QcIconButton(Icons.refresh_rounded, translate('Refresh Password'),
                   () => bind.mainUpdateTemporaryPassword(),
-                  size: 16),
+                  size: 16, box: 24),
             ])),
       if (lanIp.isNotEmpty)
         QcInfoItem(translate('qc-lan-ip'), lanIp,
@@ -1697,7 +1719,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
             trailing: online
                 ? QcIconButton(Icons.sync_rounded, translate('qc-clock-apply'),
                     () => _clockApply(p),
-                    size: 16)
+                    size: 16, box: 24)
                 : null),
       if (p.tags.isNotEmpty) QcInfoItem(translate('Tags'), p.tags.join('、')),
       if (p.note.isNotEmpty) QcInfoItem(translate('qc-note'), p.note),

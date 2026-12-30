@@ -107,15 +107,18 @@ class _DesktopTabPageState extends State<DesktopTabPage> {
                             builder: (_, jpg, __) => QcAmbient(jpg: jpg)))),
               DesktopTab(
                 controller: tabController,
-                tail: Offstage(
-                  offstage: bind.isIncomingOnly() || bind.isDisableSettings(),
-                  child: ActionIcon(
-                    message: 'Settings',
-                    icon: IconFont.menu,
-                    onTap: DesktopTabPage.onAddSetting,
-                    isClose: false,
-                  ),
-                ),
+                // Qianchen Desk: the device panel has its own settings button.
+                tail: Obx(() => Offstage(
+                      offstage: !qcClassicView.value ||
+                          bind.isIncomingOnly() ||
+                          bind.isDisableSettings(),
+                      child: ActionIcon(
+                        message: 'Settings',
+                        icon: IconFont.menu,
+                        onTap: DesktopTabPage.onAddSetting,
+                        isClose: false,
+                      ),
+                    )),
               ),
             ])));
     return isMacOS || kUseCompatibleUiMode

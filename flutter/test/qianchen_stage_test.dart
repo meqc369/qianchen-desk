@@ -73,8 +73,9 @@ Widget _window(
                   children: [
                     Container(
                       width: kQcRailWidth,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      child: ListView(children: [
+                      padding: const EdgeInsets.symmetric(horizontal: 7),
+                      child: QcFadeEdges(
+                          child: ListView(children: [
                         const SizedBox(height: 58),
                         QcRailHeader(
                             text: '在线',
@@ -86,25 +87,31 @@ Widget _window(
                                   Icons.more_horiz_outlined, '', () {}),
                             ]),
                         if (count > 3)
-                          Wrap(children: [
-                            for (var i = 0; i < count; i++)
-                              SizedBox(width: 126, child: tile(i))
-                          ])
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(5, 0, 5, 8),
+                            child: Wrap(children: [
+                              for (var i = 0; i < count; i++)
+                                SizedBox(width: 126, child: tile(i))
+                            ]),
+                          )
                         else
-                          for (var i = 0; i < count; i++) tile(i),
+                          for (var i = 0; i < count; i++)
+                            Padding(
+                                padding: const EdgeInsets.fromLTRB(5, 0, 5, 8),
+                                child: tile(i)),
                         QcRailHeader(
                             text: '离线',
                             count: 13,
-                            expanded: !online,
+                            expanded: !online || info,
                             onTap: () {}),
-                        if (!online)
-                          for (final o in offline)
+                        if (!online || info)
+                          for (final o in [...offline, ...offline, ...offline])
                             QcOfflineRow(
                                 name: o[0],
                                 when: o[1],
-                                selected: o[0] == '日文历史',
+                                selected: !online && o[0] == '日文历史',
                                 onTap: () {}),
-                      ]),
+                      ])),
                     ),
                     Expanded(
                       child: QcStage(
@@ -118,13 +125,10 @@ Widget _window(
                                 : a == null
                                     ? const QcNoPicture(
                                         large: true, title: '正在获取画面…')
-                                    : Image.memory(a,
-                                        fit: info
-                                            ? BoxFit.cover
-                                            : BoxFit.contain,
-                                        alignment: info
-                                            ? Alignment.topCenter
-                                            : Alignment.center)),
+                                    : Image.memory(a, fit: BoxFit.contain)),
+                        ratio: online && a != null
+                            ? qcJpegRatio(a) ?? 16 / 9
+                            : 16 / 9,
                         name: online ? name : '日文历史',
                         nameTrailing: QcIconButton(
                             Icons.edit_outlined, '', () {},
@@ -167,15 +171,47 @@ Widget _window(
                                 '远程开机', () {}),
                         info: !info
                             ? null
-                            : const QcInfoGrid([
-                                QcInfoItem('设备代码', '90 242 647'),
-                                QcInfoItem('出口 IP', '38.49.38.96',
-                                    hint: '美国 · VPN 落地'),
-                                QcInfoItem('时间时区', 'Pacific Standard Time',
-                                    hint: '已按 VPN 落地设置 · 时间误差 0.2 s'),
-                                QcInfoItem('系统', 'Windows',
-                                    hint: 'Administrator@pc-20261219rfij'),
-                              ]),
+                            : QcInfoPanel(
+                                title: '信息',
+                                closeLabel: '关闭',
+                                onClose: () {},
+                                child: QcInfoGrid([
+                                  for (final f in const [
+                                    ['设备代码', '390 964 808', '', 'c'],
+                                    ['局域网 IP', '192.168.0.100', '', 'c'],
+                                    [
+                                      '出口 IP',
+                                      '38.60.91.193',
+                                      '美国 · VPN 落地',
+                                      'c'
+                                    ],
+                                    [
+                                      '系统',
+                                      'Windows',
+                                      'Administrator@pc-202611191717',
+                                      ''
+                                    ],
+                                    ['内存', '2.3 / 7.9 G', '', ''],
+                                    ['系统盘剩余', '95.0 / 119.2 G', '', ''],
+                                    [
+                                      '时间时区',
+                                      'Pacific Standard Time',
+                                      '已按 VPN 落地设置 · 时间误差 3.5 s',
+                                      'c'
+                                    ],
+                                    ['标签', '家里', '', ''],
+                                  ])
+                                    QcInfoItem(f[0], f[1],
+                                        hint: f[2],
+                                        trailing: f[3].isEmpty
+                                            ? null
+                                            : QcIconButton(
+                                                Icons.content_copy_outlined,
+                                                '',
+                                                () {},
+                                                size: 14,
+                                                box: 24)),
+                                ])),
                       ),
                     ),
                   ]),
@@ -228,6 +264,78 @@ void main() {
   final a = _pic('QC_SHOT_A'), b = _pic('QC_SHOT_B');
   const full = Size(1512, 870), min = Size(960, 640);
 
+  Uint8List jpeg(int w, int h) => Uint8List.fromList([
+        0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 1, 2, //
+        0xFF, 0xC0, 0, 17, 8, h >> 8, h & 255, w >> 8, w & 255, 3, 0, 0, 0
+      ]);
+
+  test('screen proportions come from the JPEG header', () {
+    expect(qcJpegRatio(jpeg(1920, 1080)), closeTo(16 / 9, 1e-9));
+    expect(qcJpegRatio(jpeg(1280, 1024)), closeTo(1.25, 1e-9));
+    expect(qcJpegRatio(Uint8List.fromList([1, 2, 3])), isNull);
+    expect(qcJpegRatio(jpeg(0, 0)), isNull);
+  });
+
+  testWidgets('a 16:10 or 5:4 screen fits its cell in the narrowest grid',
+      (t) async {
+    for (final j in [jpeg(1920, 1200), jpeg(1280, 1024)]) {
+      await t.pumpWidget(MaterialApp(
+          home: Center(
+              child: SizedBox(
+                  width: 227,
+                  height: 227 / kQcGridCellRatio,
+                  child: QcScreenTile(
+                      jpg: j,
+                      placeholder: Icons.window_rounded,
+                      name: '5070 中文',
+                      idText: '90 242 647',
+                      selected: false,
+                      compact: false,
+                      inCell: true,
+                      onTap: () {})))));
+      await t.pump();
+      expect(t.takeException(), isNull);
+    }
+  });
+
+  testWidgets('names in Chinese and in digits sit on one line', (t) async {
+    Widget tile(String n) => SizedBox(
+        width: 126,
+        child: QcScreenTile(
+            placeholder: Icons.window_rounded,
+            name: n,
+            idText: '',
+            selected: false,
+            compact: true,
+            onTap: () {}));
+    await t.pumpWidget(MaterialApp(
+        home: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [tile('5070'), tile('中文战争拆解')])));
+    double baseline(String n) {
+      final r = t.renderObject<RenderBox>(find.text(n));
+      return r.localToGlobal(Offset.zero).dy +
+          r.getDryBaseline(r.constraints, TextBaseline.alphabetic)!;
+    }
+
+    expect(baseline('5070'), closeTo(baseline('中文战争拆解'), 0.01));
+  });
+
+  test('the ground keeps its lightness and ignores colourless screens', () {
+    final ground = QcStageColors.light.ground;
+    Uint8List fill(int r, int g, int b) => Uint8List.fromList([
+          for (var i = 0; i < 64; i++) ...[r, g, b, 255]
+        ]);
+    expect(qcTint(ground, fill(255, 255, 255)), ground);
+    expect(qcTint(ground, fill(90, 90, 90)), ground);
+    for (final p in [fill(200, 30, 30), fill(20, 60, 200), fill(10, 40, 20)]) {
+      final t = qcTint(ground, p);
+      expect(t, isNot(ground));
+      expect(HSLColor.fromColor(t).lightness,
+          closeTo(HSLColor.fromColor(ground).lightness, 0.02));
+    }
+  });
+
   testWidgets('light, dark, offline, many devices', (t) async {
     await _pump(
         t, 'light', full, _window(dark: false, online: true, a: a, b: b));
@@ -247,6 +355,12 @@ void main() {
         _window(dark: true, online: true, info: true, a: a, b: b));
     await _pump(t, 'info', full,
         _window(dark: false, online: true, info: true, name: long, a: a, b: b));
+    for (final n in ['QC_SHOT_TALL', 'QC_SHOT_ULTRA']) {
+      final p = _pic(n);
+      if (p == null) continue;
+      await _pump(t, n.substring(8).toLowerCase(), full,
+          _window(dark: false, online: true, a: p, b: b));
+    }
     await _pump(t, 'wide', const Size(2560, 1300),
         _window(dark: false, online: true, a: a, b: b));
   });
