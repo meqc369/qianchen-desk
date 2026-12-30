@@ -10,6 +10,8 @@ import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
 import 'package:flutter_hbb/desktop/pages/view_camera_page.dart';
+import 'package:flutter_hbb/desktop/widgets/qianchen_devices.dart'
+    show qcClassicView;
 import 'package:flutter_hbb/main.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -535,8 +537,10 @@ class _DesktopTabState extends State<DesktopTab>
                   child: _buildBar(),
                 ),
                 if (showBottomDivider)
-                  const Divider(
+                  Divider(
                     height: 1,
+                    // Qianchen Desk: the device panel and the title bar are one surface.
+                    color: _isDevicePanelOnly() ? Colors.transparent : null,
                   ),
               ],
             ),
@@ -600,6 +604,14 @@ class _DesktopTabState extends State<DesktopTab>
     return state.value.tabs.length == 1 &&
         (controller.tabType == DesktopTabType.main ||
             controller.tabType == DesktopTabType.install);
+  }
+
+  bool _isDevicePanelOnly() {
+    final tabs = state.value.tabs;
+    return !qcClassicView.value &&
+        !bind.isIncomingOnly() &&
+        tabs.length == 1 &&
+        tabs.first.key == kTabLabelHomePage;
   }
 
   Widget _buildBar() {
