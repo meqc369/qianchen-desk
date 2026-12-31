@@ -4556,7 +4556,7 @@ pub fn send_pointer_device_event(
 ///
 /// * `interface` - The interface for sending data.
 /// * `send_left_click` - Whether to send a click event.
-fn activate_os(interface: &impl Interface, send_left_click: bool) {
+pub(crate) fn activate_os(interface: &impl Interface, send_left_click: bool) {
     let left_down = MOUSE_BUTTON_LEFT << 3 | MOUSE_TYPE_DOWN;
     let left_up = MOUSE_BUTTON_LEFT << 3 | MOUSE_TYPE_UP;
     let right_down = MOUSE_BUTTON_RIGHT << 3 | MOUSE_TYPE_DOWN;

@@ -720,7 +720,21 @@ class QcMainButton extends StatelessWidget {
 class QcFact {
   final String text;
   final bool warn;
-  const QcFact(this.text, [this.warn = false]);
+  final VoidCallback? onClear; // a small x behind it
+  final String clearLabel;
+  const QcFact(this.text,
+      [this.warn = false, this.onClear, this.clearLabel = '']);
+}
+
+/// "23:30", "明天 01:30" or "1-3 08:00".
+String qcOffTime(DateTime t, DateTime now, String tomorrow) {
+  String two(int v) => v.toString().padLeft(2, '0');
+  final hm = '${two(t.hour)}:${two(t.minute)}';
+  bool on(DateTime d) =>
+      t.year == d.year && t.month == d.month && t.day == d.day;
+  if (on(now)) return hm;
+  if (on(DateTime(now.year, now.month, now.day + 1))) return '$tomorrow $hm';
+  return '${t.month}-${t.day} $hm';
 }
 
 /// Screen, title, status and actions, all on the same two edges.
@@ -777,11 +791,16 @@ class QcStage extends StatelessWidget {
                         weight: FontWeight.w600, height: 1.4)),
               ]),
               for (final f in facts)
-                Text(f.text,
-                    style: f.warn
-                        ? qcText(13.5, c.warn,
-                            weight: FontWeight.w600, height: 1.4)
-                        : null),
+                Row(mainAxisSize: MainAxisSize.min, children: [
+                  Text(f.text,
+                      style: f.warn
+                          ? qcText(13.5, c.warn,
+                              weight: FontWeight.w600, height: 1.4)
+                          : null),
+                  if (f.onClear != null)
+                    QcIconButton(Icons.close_rounded, f.clearLabel, f.onClear!,
+                        size: 14, box: 20),
+                ]),
             ]),
       );
       final title = Column(

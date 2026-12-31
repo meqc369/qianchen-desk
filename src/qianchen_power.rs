@@ -21,6 +21,7 @@ use crate::client::*;
 struct Headless {
     lc: Arc<RwLock<LoginConfigHandler>>,
     error: Arc<Mutex<Option<String>>>,
+    out: Arc<Mutex<Vec<Message>>>,
 }
 
 impl Headless {
@@ -38,7 +39,11 @@ impl Headless {
 
 #[async_trait]
 impl Interface for Headless {
-    fn send(&self, _data: Data) {}
+    fn send(&self, data: Data) {
+        if let Data::Message(msg) = data {
+            self.out.lock().unwrap().push(msg);
+        }
+    }
 
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, _link: &str) {
         if msgtype == "input-password" {
@@ -121,6 +126,30 @@ pub async fn lock_peer(id: String) -> String {
     result(send_message(id, msg).await)
 }
 
+/// Unlock `id` with the OS password saved for it on this computer. The peer types it itself, and
+/// only if it is at its logon or lock screen right then.
+/// Returns "" once it was sent, otherwise an untranslated error message.
+pub async fn unlock_peer(id: String) -> String {
+    let password = crate::ui_interface::get_peer_option(id.clone(), "os-password".to_owned());
+    if password.is_empty() {
+        return "Password Required".to_owned();
+    }
+    // "Lock after session end" would lock it again as soon as this connection closes.
+    let mut misc = Misc::new();
+    misc.set_option(OptionMessage {
+        lock_after_session_end: option_message::BoolOption::No.into(),
+        ..Default::default()
+    });
+    let mut keep_open = Message::new();
+    keep_open.set_misc(misc);
+    let mut msg = Message::new();
+    msg.set_os_login(OSLogin {
+        password,
+        ..Default::default()
+    });
+    result(send_messages(id, true, vec![keep_open, msg]).await)
+}
+
 /// Wake `id` up through another device on the same LAN that is still online.
 /// Candidates are devices that reported MACs, i.e. run Qianchen Desk; most recent first.
 /// Returns "" on success, otherwise an untranslated error message.
@@ -165,14 +194,20 @@ async fn send_misc(id: String, misc: Misc) -> Result<(), String> {
     send_message(id, msg).await
 }
 
-/// Log in to `id` in the background, send one message and disconnect.
 async fn send_message(id: String, msg_out: Message) -> Result<(), String> {
+    send_messages(id, false, vec![msg_out]).await
+}
+
+/// Log in to `id` in the background, send the messages and disconnect. `activate`: click first,
+/// which brings up the password box of a lock screen.
+async fn send_messages(id: String, activate: bool, msgs: Vec<Message>) -> Result<(), String> {
     let conn_type = ConnType::DEFAULT_CONN;
     let mut lc = LoginConfigHandler::default();
     lc.initialize(id.clone(), conn_type, None, false, None, None, None, "");
     let ui = Headless {
         lc: Arc::new(RwLock::new(lc)),
         error: Default::default(),
+        out: Default::default(),
     };
     let key = crate::get_key(false).await;
     let token = LocalConfig::get_option("access_token");
@@ -217,10 +252,22 @@ async fn send_message(id: String, msg_out: Message) -> Result<(), String> {
         }
     }
 
-    let msg_out = trust.outgoing(msg_out);
-    stream.send(&msg_out).await.map_err(|e| e.to_string())?;
+    if activate {
+        activate_os(&ui, true);
+        let clicks = std::mem::take(&mut *ui.out.lock().unwrap());
+        for m in clicks {
+            stream.send(&m).await.map_err(|e| e.to_string())?;
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    }
+    for msg_out in msgs {
+        let msg_out = trust.outgoing(msg_out);
+        stream.send(&msg_out).await.map_err(|e| e.to_string())?;
+    }
     log::info!("Request sent to {}", id);
     // Give the peer a moment to read the request before the connection closes.
-    tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+    let wait = if activate { 2000 } else { 800 };
+    tokio::time::sleep(std::time::Duration::from_millis(wait)).await;
     Ok(())
 }

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/display.dart';
+import 'package:flutter_hbb/common/widgets/qianchen_unlock.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -847,6 +848,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
       toolbarItems.add(_KeyboardMenu(id: widget.id, ffi: widget.ffi));
     }
     if (widget.ffi.connType == ConnType.defaultConn && !isWeb) {
+      toolbarItems.add(_QcUnlockButton(id: widget.id, ffi: widget.ffi));
       toolbarItems.add(_QcAudioMenu(id: widget.id, ffi: widget.ffi));
     }
     toolbarItems.add(_ChatMenu(id: widget.id, ffi: widget.ffi));
@@ -2897,6 +2899,48 @@ class _ChatMenuState extends State<_ChatMenu> {
 /// Qianchen Desk: where the remote computer's sound plays. "Play here" is the upstream
 /// Mute option inverted; "mute the remote speakers" asks a Windows peer to mute its own
 /// output while its sound is still sent here (remembered per device, undone on disconnect).
+/// Qianchen Desk: types the saved lock screen password. The peer checks that it is locked first,
+/// so nothing is typed into an open program. A long press changes the password.
+class _QcUnlockButton extends StatelessWidget {
+  final String id;
+  final FFI ffi;
+  const _QcUnlockButton({Key? key, required this.id, required this.ffi})
+      : super(key: key);
+
+  Future<void> _run({bool ask = false}) async {
+    var password = await bind.sessionGetOption(
+            sessionId: ffi.sessionId, arg: 'os-password') ??
+        '';
+    if (ask || password.isEmpty) {
+      final v = await qcAskOsPassword(ffi.dialogManager, id, password);
+      if (v == null) return;
+      await bind.sessionPeerOption(
+          sessionId: ffi.sessionId, name: 'os-password', value: v);
+      password = v;
+    }
+    if (password.isEmpty) return;
+    await bind.sessionUnlock(sessionId: ffi.sessionId, value: password);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final model = Provider.of<FfiModel>(context);
+    if (!model.isPeerWindows || model.permissions['keyboard'] == false) {
+      return const Offstage();
+    }
+    return GestureDetector(
+      onLongPress: () => _run(ask: true),
+      child: _IconMenuButton(
+        icon: const Icon(Icons.lock_open_rounded, size: 18, color: Colors.white),
+        tooltip: 'qc-unlock-tip',
+        onPressed: _run,
+        color: _ToolbarTheme.blueColor,
+        hoverColor: _ToolbarTheme.hoverBlueColor,
+      ),
+    );
+  }
+}
+
 class _QcAudioMenu extends StatefulWidget {
   final String id;
   final FFI ffi;

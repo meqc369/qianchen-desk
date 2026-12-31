@@ -764,6 +764,16 @@ pub fn session_input_os_password(session_id: SessionID, value: String) {
     }
 }
 
+/// Qianchen Desk: the peer types the password itself, only if it is at its lock screen.
+pub fn session_unlock(session_id: SessionID, value: String) {
+    if let Some(session) = sessions::get_session_by_session_id(&session_id) {
+        let pi = session.lc.read().unwrap().peer_info.clone();
+        if let Some(pi) = pi {
+            crate::client::auto_login(value, &pi, (*session).clone());
+        }
+    }
+}
+
 // File Action
 pub fn session_read_remote_dir(session_id: SessionID, path: String, include_hidden: bool) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
@@ -2350,6 +2360,17 @@ pub fn main_qc_apply_update() -> String {
 pub fn main_lock_peer(id: String) -> String {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     return qianchen_block_on(crate::qianchen_power::lock_peer(id));
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = id;
+        "Not supported".to_owned()
+    }
+}
+
+/// Qianchen Desk: unlock a peer with the OS password saved for it here. Returns "" once sent.
+pub fn main_unlock_peer(id: String) -> String {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    return qianchen_block_on(crate::qianchen_power::unlock_peer(id));
     #[cfg(any(target_os = "android", target_os = "ios"))]
     {
         let _ = id;

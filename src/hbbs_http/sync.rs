@@ -91,6 +91,8 @@ impl InfoUploaded {
 #[cfg(not(any(target_os = "ios")))]
 #[tokio::main(flavor = "current_thread")]
 async fn start_hbbs_sync_async() {
+    #[cfg(windows)]
+    std::thread::spawn(crate::qianchen_off::restore);
     let mut interval = crate::rustdesk_interval(tokio::time::interval_at(
         Instant::now() + TIME_CONN,
         TIME_CONN,
@@ -267,6 +269,11 @@ async fn start_hbbs_sync_async() {
                     v["qc_lan"] = json!(crate::lan::local_lan_ipv4s().join(","));
                     v["qc_pk"] = json!(crate::encode64(Config::get_key_pair().1));
                     v["qc_stats"] = crate::qianchen_stats::snapshot();
+                    #[cfg(windows)]
+                    {
+                        v["qc_stats"]["locked"] = json!(crate::platform::is_logon_screen());
+                        v["qc_stats"]["off_in"] = json!(crate::qianchen_off::remaining());
+                    }
                     v["qc_mac"] = json!(crate::lan::local_macs().join(","));
                     v["qc_t"] = json!(std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -442,6 +449,8 @@ async fn handle_qc_cmd(id: &str, signed: &str, server_now: Option<i64>) {
         #[cfg(not(target_os = "android"))]
         "restart" | "shutdown" => {
             let shutdown = action == "shutdown";
+            #[cfg(windows)]
+            crate::qianchen_off::cancel().ok();
             // Leave time for the acknowledgement heartbeat.
             std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_secs(5));
@@ -463,6 +472,16 @@ async fn handle_qc_cmd(id: &str, signed: &str, server_now: Option<i64>) {
                 }
             });
             (true, String::new())
+        }
+        // Never "shutdown" with a delay: a version that ignores the delay would act at once.
+        #[cfg(windows)]
+        "shutdown_in" | "shutdown_cancel" => {
+            let r = match cmd["secs"].as_u64() {
+                _ if action == "shutdown_cancel" => crate::qianchen_off::cancel(),
+                Some(secs) if secs > 0 => crate::qianchen_off::schedule(secs),
+                _ => Err("no time".to_owned()),
+            };
+            (r.is_ok(), r.err().unwrap_or_default())
         }
         "relay" => {
             let uuid = cmd["uuid"].as_str().unwrap_or_default().to_owned();

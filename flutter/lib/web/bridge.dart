@@ -1388,6 +1388,15 @@ class RustdeskImpl {
     throw UnimplementedError("mainQcApplyUpdate");
   }
 
+  Future<String> mainUnlockPeer({required String id, dynamic hint}) {
+    throw UnimplementedError("mainUnlockPeer");
+  }
+
+  Future<void> sessionUnlock(
+      {required UuidValue sessionId, required String value, dynamic hint}) {
+    throw UnimplementedError("sessionUnlock");
+  }
+
   Future<String> mainLockPeer({required String id, dynamic hint}) {
     throw UnimplementedError("mainLockPeer");
   }

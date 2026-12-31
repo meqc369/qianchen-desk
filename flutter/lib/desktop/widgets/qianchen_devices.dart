@@ -16,6 +16,7 @@ import 'package:get/get.dart';
 import '../../common.dart';
 import '../../common/formatter/id_formatter.dart';
 import '../../common/widgets/login.dart';
+import '../../common/widgets/qianchen_unlock.dart';
 import '../../consts.dart';
 import '../../models/ab_model.dart';
 import '../../models/peer_model.dart';
@@ -1437,7 +1438,10 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
         item('file', Icons.drive_file_move_rounded, 'File transfer'),
         if (desktopPeer && online) ...[
           const PopupMenuDivider(),
-          item('lock', Icons.lock_rounded, 'Lock screen'),
+          if (_locked(p))
+            item('unlock', Icons.lock_open_rounded, 'qc-unlock')
+          else
+            item('lock', Icons.lock_rounded, 'Lock screen'),
           item('restart', Icons.restart_alt_rounded, 'Restart'),
           item('shutdown', Icons.power_settings_new_rounded, 'Shut down'),
         ],
@@ -1445,6 +1449,8 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
           item('wake', Icons.power_rounded, 'Wake up remote device'),
         const PopupMenuDivider(),
         item('rename', Icons.edit_rounded, 'qc-edit-remark'),
+        if (p.platform == kPeerPlatformWindows)
+          item('os-password', Icons.password_rounded, 'qc-unlock-password'),
         if (!inAb && gFFI.userModel.isLogin)
           item('add', Icons.add_rounded, 'qc-add-to-my-devices'),
         if (canEdit)
@@ -1462,6 +1468,12 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
         break;
       case 'lock':
         _power(p, 'lock', 'Lock screen');
+        break;
+      case 'unlock':
+        _unlock(p);
+        break;
+      case 'os-password':
+        _askOsPassword(p);
         break;
       case 'restart':
         _power(p, 'restart', 'Restart');
@@ -1599,7 +1611,12 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
           ],
         if (online && !self && computer)
           [
-            power(Icons.lock_outlined, 'Lock screen', 'lock'),
+            if (_locked(p))
+              QcAction(Icons.lock_open_outlined, translate('qc-unlock'),
+                  () => _unlock(p),
+                  busy: _busy.contains('${p.id}/unlock'))
+            else
+              power(Icons.lock_outlined, 'Lock screen', 'lock'),
             power(Icons.restart_alt_outlined, 'Restart', 'restart'),
             power(Icons.power_settings_new_outlined, 'Shut down', 'shutdown'),
           ],
@@ -1648,7 +1665,14 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
         : null;
     final temp = (st['temp'] as num?)?.round();
     final disk = n('disk_total') > 0 ? n('disk_free') / n('disk_total') : 1.0;
+    final offAt = (st['off_at'] as num?)?.toInt();
     return [
+      if (offAt != null)
+        QcFact(
+            '${_offTime(DateTime.fromMillisecondsSinceEpoch(offAt * 1000))} ${translate('qc-off-suffix')}',
+            true,
+            () => _planOff(p, 0),
+            translate('qc-off-cancel')),
       QcFact('CPU $cpu%', cpu >= 90),
       if (mem != null) QcFact('${translate('qc-stat-mem')} $mem%', mem >= 90),
       QcFact('↓${_qcShortRate(n('rx'))} ↑${_qcShortRate(n('tx'))}'),
@@ -1769,8 +1793,170 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
     }
   }
 
+  /// At its lock or logon screen right now (reported by Windows PCs from build 66 on).
+  bool _locked(Peer p) => _ips[p.id]?['stats']?['locked'] == true;
+
+  // The saved password did not open these: ask before typing it again, wrong ones lock accounts.
+  final Set<String> _unlockFailed = {};
+
+  /// Asks for the lock screen password of [p] and keeps it on this computer. "" if cancelled.
+  Future<String> _askOsPassword(Peer p) async {
+    final v = await qcAskOsPassword(gFFI.dialogManager, _name(p),
+        bind.mainGetPeerOptionSync(id: p.id, key: 'os-password'));
+    if (v == null) return '';
+    await bind.mainSetPeerOption(id: p.id, key: 'os-password', value: v);
+    _unlockFailed.remove(p.id);
+    return v;
+  }
+
+  Future<void> _unlock(Peer p) async {
+    if (_unlockFailed.contains(p.id) ||
+        bind.mainGetPeerOptionSync(id: p.id, key: 'os-password').isEmpty) {
+      if ((await _askOsPassword(p)).isEmpty) return;
+    }
+    if (!mounted) return;
+    final key = '${p.id}/unlock';
+    setState(() => _busy.add(key));
+    final err = await bind.mainUnlockPeer(id: p.id);
+    // The device tells with its next heartbeat (every 15 s).
+    for (var i = 0; err.isEmpty && i < 9 && mounted && _locked(p); i++) {
+      await Future.delayed(const Duration(seconds: 3));
+      await _fetchIps();
+    }
+    if (!mounted) return;
+    setState(() => _busy.remove(key));
+    if (err == 'Password Required') {
+      showToast(translate('shutdown-password-required-tip'));
+    } else if (err.isNotEmpty) {
+      showToast('${translate('Failed')}: ${translate(err)}');
+    } else if (_locked(p)) {
+      _unlockFailed.add(p.id);
+      showToast(translate('qc-unlock-failed'));
+    } else {
+      showToast(translate('qc-unlocked'));
+    }
+  }
+
+  String _offTime(DateTime t) =>
+      qcOffTime(t, DateTime.now(), translate('qc-tomorrow'));
+
+  /// Seconds until the shutdown, 0 for now, null if cancelled.
+  Future<int?> _askOffTime(Peer p) {
+    const presets = {
+      0: 'qc-off-now',
+      30: 'qc-off-30m',
+      60: 'qc-off-1h',
+      120: 'qc-off-2h',
+      -1: 'qc-off-custom',
+    };
+    var choice = 0;
+    final hours = TextEditingController(text: '3');
+    final minutes = TextEditingController(text: '0');
+    return gFFI.dialogManager.show<int>((setState, close, context) {
+      final mins = choice >= 0
+          ? choice
+          : (int.tryParse(hours.text) ?? 0) * 60 +
+              (int.tryParse(minutes.text) ?? 0);
+      final valid = choice == 0 || (mins >= 1 && mins <= 7 * 24 * 60);
+      submit() {
+        if (valid) close(mins * 60);
+      }
+
+      Widget number(TextEditingController c, String unit) =>
+          Row(mainAxisSize: MainAxisSize.min, children: [
+            SizedBox(
+              width: 64,
+              child: TextField(
+                controller: c,
+                keyboardType: TextInputType.number,
+                inputFormatters: [
+                  FilteringTextInputFormatter.digitsOnly,
+                  LengthLimitingTextInputFormatter(4),
+                ],
+                textAlign: TextAlign.center,
+                decoration: const InputDecoration(isDense: true),
+                onChanged: (_) => setState(() {}),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(translate(unit)),
+            const SizedBox(width: 16),
+          ]);
+      return CustomAlertDialog(
+        title: Text('${translate('Shut down')} · ${_name(p)}'),
+        content: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Wrap(spacing: 8, runSpacing: 8, children: [
+                for (final e in presets.entries)
+                  ChoiceChip(
+                    label: Text(translate(e.value)),
+                    selected: choice == e.key,
+                    onSelected: (_) => setState(() => choice = e.key),
+                  ),
+              ]),
+              if (choice < 0) ...[
+                const SizedBox(height: 14),
+                Row(children: [
+                  number(hours, 'qc-hours'),
+                  number(minutes, 'qc-minutes'),
+                ]),
+              ],
+              const SizedBox(height: 16),
+              Text(
+                  !valid
+                      ? translate('qc-off-range')
+                      : choice == 0
+                          ? translate('qc-off-now-tip')
+                          : '${_offTime(DateTime.now().add(Duration(minutes: mins)))} ${translate('qc-off-suffix')}',
+                  style: const TextStyle(fontWeight: FontWeight.w600)),
+              const SizedBox(height: 6),
+              Text(translate('qc-off-lost-tip'),
+                  style: const TextStyle(fontSize: 13)),
+            ]),
+        actions: [
+          dialogButton('Cancel', onPressed: close, isOutline: true),
+          dialogButton('OK', onPressed: valid ? submit : null),
+        ],
+        onCancel: close,
+        onSubmit: submit,
+      );
+    });
+  }
+
+  /// Windows on the device counts down by itself; 0 takes a planned shutdown back.
+  Future<void> _planOff(Peer p, int secs) async {
+    if (!gFFI.userModel.isLogin) {
+      showToast(translate('qc-login-tip'));
+      return;
+    }
+    final key = '${p.id}/shutdown';
+    setState(() => _busy.add(key));
+    final err = await _serverCommand(
+        p.id, secs > 0 ? 'shutdown_in' : 'shutdown_cancel',
+        secs: secs);
+    await _fetchIps();
+    if (!mounted) return;
+    setState(() => _busy.remove(key));
+    if (err.isEmpty) {
+      showToast(secs > 0
+          ? '${_offTime(DateTime.now().add(Duration(seconds: secs)))} ${translate('qc-off-suffix')}'
+          : translate('qc-off-cancelled'));
+    } else {
+      // Never a direct connection instead: that one shuts down at once.
+      showToast(err == 'skip'
+          ? translate('qc-off-needs-update')
+          : '${translate('Failed')}: ${translate(err)}');
+    }
+  }
+
   Future<void> _power(Peer p, String action, String label) async {
-    if (action == 'restart' || action == 'shutdown') {
+    if (action == 'shutdown' && p.platform == kPeerPlatformWindows) {
+      final secs = await _askOffTime(p);
+      if (secs == null || !mounted) return;
+      if (secs > 0) return _planOff(p, secs);
+    } else if (action == 'restart' || action == 'shutdown') {
       final ok = await gFFI.dialogManager.show<bool>(
           (setState, close, context) => CustomAlertDialog(
                 title: Text(translate(label)),
@@ -1823,14 +2009,19 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
   /// Lock, restart or shut down through the server with the signed-in account, so no
   /// device password is needed. Returns "" on success, an error, or 'skip' to fall
   /// back to a direct connection (not signed in, no permission, older device).
-  Future<String> _serverCommand(String id, String action) async {
+  Future<String> _serverCommand(String id, String action, {int secs = 0}) async {
     if (!gFFI.userModel.isLogin) return 'skip';
     try {
       final api = '${await bind.mainGetApiServer()}/qc-api/peer-cmd';
       final headers = getHttpHeaders();
       headers['Content-Type'] = 'application/json';
       final resp = await http.post(Uri.parse(api),
-          headers: headers, body: jsonEncode({'peer_id': id, 'action': action}));
+          headers: headers,
+          body: jsonEncode({
+            'peer_id': id,
+            'action': action,
+            if (secs > 0) 'secs': secs,
+          }));
       final body = jsonDecode(decode_http_response(resp));
       if (resp.statusCode == 409) return 'qc-device-offline';
       if (body is! Map || body['code'] != 0) return 'skip';
@@ -1849,7 +2040,10 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
         }
         if (status == 'expired') return 'qc-cmd-timeout';
         // Restart and shut down act a few seconds after the device acknowledges.
-        if (status == 'delivered' && action != 'lock' && i >= 3) return '';
+        if (status == 'delivered' &&
+            !action.startsWith('shutdown_') &&
+            action != 'lock' &&
+            i >= 3) return '';
       }
       return 'qc-cmd-timeout';
     } catch (e) {

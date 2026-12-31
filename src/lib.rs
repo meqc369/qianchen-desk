@@ -64,6 +64,8 @@ pub mod qianchen_audio;
 pub mod qianchen_clock;
 #[cfg(windows)]
 mod qianchen_clock_tz;
+#[cfg(windows)]
+mod qianchen_off;
 mod port_forward_mux;
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]

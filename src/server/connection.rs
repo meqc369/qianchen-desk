@@ -3961,6 +3961,8 @@ impl Connection {
                     Some(misc::Union::RestartRemoteDevice(_)) => {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         if self.restart {
+                            #[cfg(windows)]
+                            crate::qianchen_off::cancel().ok();
                             // force_reboot, not work on linux vm and macos 14
                             #[cfg(any(target_os = "linux", target_os = "windows"))]
                             match system_shutdown::force_reboot() {
@@ -3992,6 +3994,8 @@ impl Connection {
                         // Uses the same permission as remote restart.
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         if self.restart {
+                            #[cfg(windows)]
+                            crate::qianchen_off::cancel().ok();
                             #[cfg(any(target_os = "linux", target_os = "windows"))]
                             let res = system_shutdown::force_shutdown();
                             #[cfg(target_os = "macos")]

@@ -29,6 +29,7 @@ Widget _window(
     required bool online,
     int count = 2,
     bool info = false,
+    bool planned = false, // locked, with a shutdown ahead
     String name = '5070',
     Uint8List? a,
     Uint8List? b}) {
@@ -137,12 +138,14 @@ Widget _window(
                         online: online,
                         statusText: online ? '在线' : '离线',
                         facts: online
-                            ? const [
-                                QcFact('CPU 4%'),
-                                QcFact('内存 27%'),
-                                QcFact('↓12K ↑11K'),
-                                QcFact('28℃'),
-                                QcFact('系统盘剩余 12G', true)
+                            ? [
+                                if (planned)
+                                  QcFact('明天 01:30 关机', true, () {}, '取消定时关机'),
+                                const QcFact('CPU 4%'),
+                                const QcFact('内存 27%'),
+                                const QcFact('↓12K ↑11K'),
+                                const QcFact('28℃'),
+                                const QcFact('系统盘剩余 12G', true)
                               ]
                             : const [QcFact('437 712 660')],
                         actions: [
@@ -154,7 +157,10 @@ Widget _window(
                               QcAction(Icons.videocam_outlined, '摄像头', () {}),
                             ],
                             [
-                              QcAction(Icons.lock_outlined, '锁屏', () {}),
+                              planned
+                                  ? QcAction(
+                                      Icons.lock_open_outlined, '解锁', () {})
+                                  : QcAction(Icons.lock_outlined, '锁屏', () {}),
                               QcAction(Icons.restart_alt_outlined, '重启', () {}),
                               QcAction(Icons.power_settings_new_outlined, '关机',
                                   () {}),
@@ -298,6 +304,38 @@ void main() {
     }
   });
 
+  test('the time of a planned shutdown', () {
+    final now = DateTime(2026, 12, 31, 22, 40);
+    String at(DateTime t) => qcOffTime(t, now, '明天');
+    expect(at(DateTime(2026, 12, 31, 23, 30)), '23:30');
+    expect(at(DateTime(2027, 1, 1, 1, 5)), '明天 01:05');
+    expect(at(DateTime(2027, 1, 3, 8, 0)), '1-3 08:00');
+  });
+
+  testWidgets('a planned shutdown can be taken back from the status line',
+      (t) async {
+    var cleared = 0;
+    t.view.physicalSize = full;
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(MaterialApp(
+        home: Scaffold(
+            body: QcStage(
+                screen: const SizedBox(),
+                name: '5070',
+                online: true,
+                statusText: '在线',
+                facts: [
+                  QcFact('23:30 关机', true, () => cleared++, '取消定时关机'),
+                  const QcFact('CPU 4%'),
+                ],
+                actions: const [],
+                mainButton: const SizedBox()))));
+    expect(find.byIcon(Icons.close_rounded), findsOneWidget);
+    await t.tap(find.byIcon(Icons.close_rounded));
+    expect(cleared, 1);
+  });
+
   test('a picture of one colour counts as blank', () {
     Uint8List px(List<int> last) => Uint8List.fromList([
           for (var i = 0; i < 63; i++) ...[1, 72, 126, 255],
@@ -372,6 +410,8 @@ void main() {
     await _pump(
         t, 'light', full, _window(dark: false, online: true, a: a, b: b));
     await _pump(t, 'dark', full, _window(dark: true, online: true, a: a, b: b));
+    await _pump(t, 'planned', full,
+        _window(dark: false, online: true, planned: true, a: a, b: b));
     await _pump(
         t, 'offline', full, _window(dark: false, online: false, a: a, b: b));
     await _pump(t, 'many', full,
@@ -385,6 +425,12 @@ void main() {
         _window(dark: false, online: true, count: 7, name: long, a: a, b: b));
     await _pump(t, 'small_info', min,
         _window(dark: true, online: true, info: true, a: a, b: b));
+    await _pump(
+        t,
+        'small_planned',
+        min,
+        _window(
+            dark: false, online: true, planned: true, name: long, a: a, b: b));
     await _pump(t, 'info', full,
         _window(dark: false, online: true, info: true, name: long, a: a, b: b));
     for (final n in ['QC_SHOT_TALL', 'QC_SHOT_ULTRA']) {
