@@ -99,6 +99,30 @@ double? qcJpegRatio(Uint8List b) {
   return null;
 }
 
+/// A few pixels (RGBA, 48 wide) of a JPEG, null when it cannot be read.
+Future<Uint8List?> qcPixels(Uint8List jpg) async {
+  try {
+    final codec = await ui.instantiateImageCodec(jpg, targetWidth: 48);
+    final image = (await codec.getNextFrame()).image;
+    final px = (await image.toByteData())?.buffer.asUint8List();
+    image.dispose();
+    codec.dispose();
+    return px;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// One colour from edge to edge: the PC sent a picture with nothing on it.
+bool qcBlank(Uint8List rgba) {
+  for (var i = 4; i + 3 < rgba.length; i += 4) {
+    for (var k = 0; k < 3; k++) {
+      if ((rgba[i + k] - rgba[k]).abs() > 3) return false;
+    }
+  }
+  return rgba.length >= 4;
+}
+
 /// [ground] with a hint of the hue that dominates [rgba]. Its lightness stays, so text on
 /// it reads the same whatever the remote screen shows; a grey or white screen adds nothing.
 Color qcTint(Color ground, Uint8List rgba) {
@@ -147,16 +171,7 @@ class _QcAmbientState extends State<QcAmbient> {
 
   Future<void> _sample() async {
     final jpg = widget.jpg;
-    Uint8List? px;
-    if (jpg != null) {
-      try {
-        final codec = await ui.instantiateImageCodec(jpg, targetWidth: 48);
-        final image = (await codec.getNextFrame()).image;
-        px = (await image.toByteData())?.buffer.asUint8List();
-        image.dispose();
-        codec.dispose();
-      } catch (_) {}
-    }
+    final px = jpg == null ? null : await qcPixels(jpg);
     if (mounted && identical(jpg, widget.jpg)) setState(() => _pixels = px);
   }
 
@@ -391,8 +406,7 @@ class QcNoPicture extends StatelessWidget {
       );
 }
 
-/// An online device: its live screen with the name below. [compact] is the two-column form,
-/// [inCell] the one with a fixed height, where a tall screen gets smaller to fit.
+/// An online device: its live screen with the name below. [compact] is the two-column form.
 class QcScreenTile extends StatelessWidget {
   final Uint8List? jpg;
   final IconData placeholder;
@@ -400,7 +414,6 @@ class QcScreenTile extends StatelessWidget {
   final String idText;
   final bool selected;
   final bool compact;
-  final bool inCell;
   final VoidCallback onTap;
   final VoidCallback? onDoubleTap;
   final GestureTapDownCallback? onSecondaryTapDown;
@@ -412,7 +425,6 @@ class QcScreenTile extends StatelessWidget {
       required this.idText,
       required this.selected,
       required this.compact,
-      this.inCell = false,
       required this.onTap,
       this.onDoubleTap,
       this.onSecondaryTapDown});
@@ -438,12 +450,12 @@ class QcScreenTile extends StatelessWidget {
         child: ClipRRect(
           borderRadius: BorderRadius.circular(r),
           child: AspectRatio(
-            aspectRatio: ((jpg == null ? null : qcJpegRatio(jpg!)) ?? 16 / 9)
-                .clamp(1.25, 2.4),
+            // The same frame for every screen, so rows and names line up.
+            aspectRatio: 16 / 9,
             child: jpg == null
                 ? QcNoPicture(icon: placeholder)
                 : ColoredBox(
-                    color: const Color(0xFF111C19),
+                    color: c.ink.withOpacity(0.08),
                     child: Image.memory(jpg!,
                         fit: BoxFit.contain,
                         filterQuality: FilterQuality.medium,
@@ -475,7 +487,7 @@ class QcScreenTile extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (inCell) Flexible(child: picture) else picture,
+                picture,
                 Padding(
                   padding: EdgeInsets.fromLTRB(5, compact ? 3 : 5, 5, 4),
                   child: Row(children: [

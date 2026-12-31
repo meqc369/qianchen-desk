@@ -26,6 +26,12 @@ class AppDelegate: FlutterAppDelegate {
         return true
     }
     
+    // Qianchen Desk: AppKit closes the windows next, which tears down their Flutter engines while
+    // Rust threads still post events to them (abort on quit). Nothing is left to save: end here.
+    override func applicationWillTerminate(_ notification: Notification) {
+        _exit(0)
+    }
+
     override func applicationDidFinishLaunching(_ aNotification: Notification) {
         launched = true;
         NSApplication.shared.activate(ignoringOtherApps: true);

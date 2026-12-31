@@ -403,6 +403,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("qc-list-view", "列表视图"),
         ("qc-thumb-loading", "正在获取画面…"),
         ("qc-thumb-click", "点击画面开始远程控制"),
+        ("qc-thumb-blank", "没有拍到画面"),
+        ("qc-thumb-blank-tip", "对方传来的图只有一个颜色，可能是锁屏或显示器关了。可以直接点“远程控制”。"),
         ("qc-thumb-recent", "当前画面 · 约 20 秒刷新一次"),
         ("qc-show-detail", "查看详情"),
         ("qc-schedule", "定时开关机"),

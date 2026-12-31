@@ -388,7 +388,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
   String _lastTapId = '';
   DateTime _lastTap = DateTime(0);
   // Large picture of the selected device.
-  final Map<String, ({int t, Uint8List jpg})> _screens = {};
+  final Map<String, ({int t, Uint8List jpg, bool blank})> _screens = {};
   String _tag = '';
   Timer? _timer;
   Worker? _loginWorker;
@@ -401,7 +401,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
   String _myPublicIp = '';
   // Thumbnail view: on/off (remembered) and the latest JPEG per device.
   bool _grid = bind.getLocalFlutterOption(k: 'qc-grid-view') == 'Y';
-  final Map<String, ({int t, Uint8List jpg})> _thumbs = {};
+  final Map<String, ({int t, Uint8List jpg, bool blank})> _thumbs = {};
   Timer? _thumbTimer;
   List<String> _myLanIps = [];
   int _tick = 0;
@@ -682,15 +682,21 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
     if (p == null || !_isOnline(p) || _isSelf(p)) return;
     try {
       final v = await _qcApi('screen?id=$id&have=${_screens[id]?.t ?? 0}');
-      if (v is! Map || v['jpg'] is! String || !mounted) return;
+      if (v is! Map || v['jpg'] is! String) return;
+      final jpg = base64Decode(v['jpg'] as String);
+      final px = await qcPixels(jpg);
+      if (!mounted) return;
       setState(() {
         // Large pictures: keep the last few devices only.
         _screens.remove(id);
         while (_screens.length >= 4) {
           _screens.remove(_screens.keys.first);
         }
-        _screens[id] =
-            (t: (v['t'] as num).toInt(), jpg: base64Decode(v['jpg'] as String));
+        _screens[id] = (
+          t: (v['t'] as num).toInt(),
+          jpg: jpg,
+          blank: px != null && qcBlank(px)
+        );
       });
     } catch (e) {
       debugPrint('screen: $e');
@@ -713,17 +719,29 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
       final data = await _qcApi('thumbs?ids=${ids.join(',')}&have=$have');
       if (data is! Map || !mounted) return;
       var changed = false;
-      data.forEach((id, v) {
-        final t = (v['t'] as num?)?.toInt() ?? 0;
-        if (_thumbs[id]?.t == t) return;
-        _thumbs[id] = (t: t, jpg: base64Decode(v['jpg'] as String));
+      for (final e in data.entries) {
+        final t = (e.value['t'] as num?)?.toInt() ?? 0;
+        if (_thumbs[e.key]?.t == t) continue;
+        final jpg = base64Decode(e.value['jpg'] as String);
+        final px = await qcPixels(jpg);
+        _thumbs[e.key] = (t: t, jpg: jpg, blank: px != null && qcBlank(px));
         changed = true;
-      });
-      if (changed) setState(() {});
+      }
+      if (changed && mounted) setState(() {});
     } catch (e) {
       debugPrint('thumbs: $e');
     }
   }
+
+  /// The latest small picture, null when there is none or nothing is on it.
+  Uint8List? _picture(String id) {
+    final s = _thumbs[id];
+    return s == null || s.blank ? null : s.jpg;
+  }
+
+  IconData _noPictureIcon(Peer p) => _thumbs[p.id]?.blank == true
+      ? Icons.desktop_access_disabled_outlined
+      : _platformIconData(p.platform);
 
   /// LAN address to show: the one on our own subnet if there is one.
   String _lanIp(Peer p) {
@@ -803,7 +821,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
         selected ??= others.isNotEmpty ? others.first : null;
         final shot = selected == null || !_isOnline(selected)
             ? null
-            : _thumbs[selected.id]?.jpg;
+            : _picture(selected.id);
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) qcAmbientScreen.value = shot;
         });
@@ -912,8 +930,8 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
     final target = _typedTarget;
 
     Widget tile(Peer p) => QcScreenTile(
-          jpg: _thumbs[p.id]?.jpg,
-          placeholder: _platformIconData(p.platform),
+          jpg: _picture(p.id),
+          placeholder: _noPictureIcon(p),
           name: _name(p),
           idText: formatID(p.id),
           selected: p.id == selectedId && !_grid,
@@ -921,9 +939,10 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
           onTap: () => _tap(p),
           onSecondaryTapDown: (d) => _showItemMenu(context, p, d.globalPosition),
         );
-    Widget row(Peer p) => QcOfflineRow(
+    Widget row(Peer p, [String? right]) => QcOfflineRow(
           name: _name(p),
-          when: _isOnline(p) ? translate('Online') : _lastSeenShort(p),
+          when: right ??
+              (_isOnline(p) ? translate('Online') : _lastSeenShort(p)),
           selected: p.id == selectedId && !_grid,
           onTap: () => _tap(p),
           onSecondaryTapDown: (d) => _showItemMenu(context, p, d.globalPosition),
@@ -955,7 +974,10 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
                 _moreMenu(mine, tags),
               ],
             ),
-          if (compact)
+          // The grid beside it already shows the pictures.
+          if (_grid)
+            for (final p in online) row(p, formatID(p.id))
+          else if (compact)
             Padding(
               padding: const EdgeInsets.fromLTRB(5, 0, 5, 8),
               child: Wrap(children: [
@@ -974,7 +996,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
               expanded: offlineOpen,
               onTap: () => setState(() => _offlineExpanded = !offlineOpen),
             ),
-            if (offlineOpen) ...offline.map(row),
+            if (offlineOpen) for (final p in offline) row(p),
           ],
           if (others.isNotEmpty) ...[
             const SizedBox(height: 4),
@@ -984,7 +1006,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
               expanded: recentOpen,
               onTap: () => setState(() => _recentExpanded = !recentOpen),
             ),
-            if (recentOpen) ...others.map(row),
+            if (recentOpen) for (final p in others) row(p),
           ],
         ])),
       ),
@@ -1244,15 +1266,14 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
         final p = devices[i];
         final online = _isOnline(p);
         return QcScreenTile(
-          jpg: online ? _thumbs[p.id]?.jpg : null,
+          jpg: online ? _picture(p.id) : null,
           placeholder: online
-              ? _platformIconData(p.platform)
+              ? _noPictureIcon(p)
               : Icons.power_settings_new_outlined,
           name: _name(p),
           idText: online ? formatID(p.id) : _lastSeenShort(p),
           selected: false,
           compact: false,
-          inCell: true,
           onTap: () => _tap(p),
           onSecondaryTapDown: (d) => _showItemMenu(context, p, d.globalPosition),
         );
@@ -1529,6 +1550,12 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
           large: true,
           icon: _platformIconData(p.platform),
           title: inAb ? translate('qc-thumb-loading') : '');
+    } else if (shot.blank) {
+      picture = QcNoPicture(
+          large: true,
+          icon: Icons.desktop_access_disabled_outlined,
+          title: translate('qc-thumb-blank'),
+          hint: translate('qc-thumb-blank-tip'));
     } else {
       picture = ColoredBox(
         color: const Color(0xFF111C19),

@@ -92,6 +92,8 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("qc-list-view", "List view"),
         ("qc-thumb-loading", "Getting the screen…"),
         ("qc-thumb-click", "Click to start remote control"),
+        ("qc-thumb-blank", "No picture"),
+        ("qc-thumb-blank-tip", "The picture it sent is a single colour: it may be locked or its display is off. Remote control can still be started."),
         ("qc-thumb-recent", "Current screen · refreshed about every 20 s"),
         ("qc-show-detail", "Details"),
         ("qc-schedule", "Scheduled power on/off"),

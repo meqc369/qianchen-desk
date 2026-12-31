@@ -32,6 +32,7 @@ Widget _window(
     String name = '5070',
     Uint8List? a,
     Uint8List? b}) {
+  final tall = _pic('QC_SHOT_TALL');
   const names = [
     '5070',
     '中文战争拆解',
@@ -56,7 +57,7 @@ Widget _window(
       body: Builder(builder: (context) {
         final c = QcStageColors.of(context);
         Widget tile(int i) => QcScreenTile(
-            jpg: i.isEven ? a : b,
+            jpg: i == 3 ? null : i == 4 ? tall : i.isEven ? a : b,
             placeholder: Icons.window_rounded,
             name: names[i],
             idText: '90 242 647',
@@ -291,11 +292,42 @@ void main() {
                       idText: '90 242 647',
                       selected: false,
                       compact: false,
-                      inCell: true,
                       onTap: () {})))));
       await t.pump();
       expect(t.takeException(), isNull);
     }
+  });
+
+  test('a picture of one colour counts as blank', () {
+    Uint8List px(List<int> last) => Uint8List.fromList([
+          for (var i = 0; i < 63; i++) ...[1, 72, 126, 255],
+          ...last
+        ]);
+    expect(qcBlank(px([1, 72, 126, 255])), isTrue);
+    expect(qcBlank(px([2, 71, 128, 255])), isTrue);
+    expect(qcBlank(px([240, 240, 240, 255])), isFalse);
+    expect(qcBlank(Uint8List(0)), isFalse);
+  });
+
+  testWidgets('screens of any shape get the same frame', (t) async {
+    Widget tile(int w, int h) => SizedBox(
+        width: 126,
+        child: QcScreenTile(
+            jpg: jpeg(w, h),
+            placeholder: Icons.window_rounded,
+            name: '$w',
+            idText: '',
+            selected: false,
+            compact: true,
+            onTap: () {}));
+    await t.pumpWidget(MaterialApp(
+        home: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [tile(1920, 1080), tile(1280, 1024), tile(3440, 1440)])));
+    await t.pump();
+    final y = t.getTopLeft(find.text('1920')).dy;
+    expect(t.getTopLeft(find.text('1280')).dy, y);
+    expect(t.getTopLeft(find.text('3440')).dy, y);
   });
 
   testWidgets('names in Chinese and in digits sit on one line', (t) async {
