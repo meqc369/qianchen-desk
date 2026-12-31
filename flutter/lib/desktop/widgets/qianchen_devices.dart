@@ -1862,6 +1862,35 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
         if (valid) close(mins * 60);
       }
 
+      Widget option(int key, String label) {
+        final on = choice == key;
+        return Semantics(
+          selected: on,
+          child: Material(
+            color: on ? MyTheme.accent : Theme.of(context).hoverColor,
+            borderRadius: BorderRadius.circular(9),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(9),
+              onTap: () => setState(() => choice = key),
+              child: Container(
+                height: 38,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                alignment: Alignment.center,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(label,
+                      maxLines: 1,
+                      style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: on ? Colors.white : null)),
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
       Widget number(TextEditingController c, String unit) =>
           Row(mainAxisSize: MainAxisSize.min, children: [
             SizedBox(
@@ -1888,14 +1917,15 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Wrap(spacing: 8, runSpacing: 8, children: [
-                for (final e in presets.entries)
-                  ChoiceChip(
-                    label: Text(translate(e.value)),
-                    selected: choice == e.key,
-                    onSelected: (_) => setState(() => choice = e.key),
-                  ),
-              ]),
+              SizedBox(
+                width: 460,
+                child: Row(children: [
+                  for (final e in presets.entries) ...[
+                    if (e.key != 0) const SizedBox(width: 6),
+                    Expanded(child: option(e.key, translate(e.value))),
+                  ],
+                ]),
+              ),
               if (choice < 0) ...[
                 const SizedBox(height: 14),
                 Row(children: [
@@ -1917,7 +1947,8 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
             ]),
         actions: [
           dialogButton('Cancel', onPressed: close, isOutline: true),
-          dialogButton('OK', onPressed: valid ? submit : null),
+          dialogButton(choice == 0 ? 'qc-off-do-now' : 'qc-off-do-plan',
+              onPressed: valid ? submit : null),
         ],
         onCancel: close,
         onSubmit: submit,

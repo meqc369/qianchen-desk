@@ -2899,6 +2899,11 @@ class _ChatMenuState extends State<_ChatMenu> {
 /// Qianchen Desk: where the remote computer's sound plays. "Play here" is the upstream
 /// Mute option inverted; "mute the remote speakers" asks a Windows peer to mute its own
 /// output while its sound is still sent here (remembered per device, undone on disconnect).
+/// An icon that fills its button like the SVG ones: the button's colour is as large as its icon.
+Widget _qcIcon(IconData icon) => SizedBox.square(
+    dimension: _ToolbarTheme.buttonSize,
+    child: Icon(icon, size: 22, color: Colors.white));
+
 /// Qianchen Desk: types the saved lock screen password. The peer checks that it is locked first,
 /// so nothing is typed into an open program. A long press changes the password.
 class _QcUnlockButton extends StatelessWidget {
@@ -2912,7 +2917,9 @@ class _QcUnlockButton extends StatelessWidget {
             sessionId: ffi.sessionId, arg: 'os-password') ??
         '';
     if (ask || password.isEmpty) {
-      final v = await qcAskOsPassword(ffi.dialogManager, id, password);
+      final alias = bind.mainGetPeerOptionSync(id: id, key: 'alias');
+      final v = await qcAskOsPassword(
+          ffi.dialogManager, getDesktopTabLabel(id, alias), password);
       if (v == null) return;
       await bind.sessionPeerOption(
           sessionId: ffi.sessionId, name: 'os-password', value: v);
@@ -2920,6 +2927,7 @@ class _QcUnlockButton extends StatelessWidget {
     }
     if (password.isEmpty) return;
     await bind.sessionUnlock(sessionId: ffi.sessionId, value: password);
+    showToast(translate('qc-unlock-sent'));
   }
 
   @override
@@ -2931,7 +2939,7 @@ class _QcUnlockButton extends StatelessWidget {
     return GestureDetector(
       onLongPress: () => _run(ask: true),
       child: _IconMenuButton(
-        icon: const Icon(Icons.lock_open_rounded, size: 18, color: Colors.white),
+        icon: _qcIcon(Icons.lock_open_rounded),
         tooltip: 'qc-unlock-tip',
         onPressed: _run,
         color: _ToolbarTheme.blueColor,
@@ -2975,8 +2983,8 @@ class _QcAudioMenuState extends State<_QcAudioMenu> {
     final allowed = widget.ffi.ffiModel.permissions['audio'] != false;
     return _IconSubmenuButton(
         tooltip: 'qc-sound',
-        icon: Icon(playHere ? Icons.volume_up_rounded : Icons.volume_off_rounded,
-            color: Colors.white, size: 20),
+        icon: _qcIcon(
+            playHere ? Icons.volume_up_rounded : Icons.volume_off_rounded),
         ffi: widget.ffi,
         color: _ToolbarTheme.blueColor,
         hoverColor: _ToolbarTheme.hoverBlueColor,
