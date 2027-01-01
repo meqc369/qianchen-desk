@@ -2813,10 +2813,34 @@ impl<T: InvokeUiSession> Remote<T> {
             {
                 return;
             }
+            // Qianchen Desk: the other remote computers can paste these files too.
+            #[cfg(all(target_os = "macos", feature = "unix-file-copy-paste"))]
+            if self.handler.is_file_clipboard_required()
+                && crate::clipboard::is_sync_clipboard_between_sessions_enabled()
+            {
+                clipboard::platform::unix::macos::relay::offer(self.client_conn_id);
+                let mut msg = Message::new();
+                msg.set_cliprdr(clip.clone());
+                let session_id = self.handler.lc.read().unwrap().session_id;
+                crate::flutter::send_clipboard_msg_to_other_sessions(msg, session_id);
+            }
         }
 
         let Some(clip) = crate::clipboard_file::msg_2_clip(clip) else {
             log::warn!("failed to decode cliprdr msg from server peer");
+            return;
+        };
+        #[cfg(all(
+            target_os = "macos",
+            feature = "flutter",
+            feature = "unix-file-copy-paste"
+        ))]
+        let Some(clip) = clipboard::platform::unix::macos::relay::from_peer(
+            self.client_conn_id,
+            self.handler.is_file_clipboard_required()
+                && crate::clipboard::is_sync_clipboard_between_sessions_enabled(),
+            clip,
+        ) else {
             return;
         };
 

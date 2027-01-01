@@ -932,7 +932,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("Browser didn't open? Use the url below to sign in.", "浏览器未打开？请使用下方网址登录。"),
         ("Lock canvas", "锁定画布"),
         ("Sync clipboard between sessions", "在会话间同步剪贴板"),
-        ("sync-clipboard-between-sessions-tip", "在一个远程会话中复制的文本或图片也会发送到其他已连接会话的剪贴板。"),
+        ("sync-clipboard-between-sessions-tip", "在一台远程电脑上复制的文字、图片或文件，可以直接粘贴到另一台已连接的远程电脑。文件由这台 Mac 中转。"),
         ("terminal-clipboard-write-tip", "终端中的一个应用希望将文本复制到此设备的剪贴板。如果授权，此权限将适用于所有连接中的终端应用，直到您在设置中关闭为止。手动复制和粘贴不受影响。"),
         ("Allow terminal apps to copy to clipboard", "允许终端应用复制到剪贴板"),
         ("Enable", "启用"),

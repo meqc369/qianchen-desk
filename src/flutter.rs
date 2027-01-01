@@ -1474,7 +1474,8 @@ pub fn send_clipboard_msg(msg: Message, _is_file: bool) {
 // `except_session_id` is the session the content came from, to avoid sending it back.
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn send_clipboard_msg_to_other_sessions(msg: Message, except_session_id: u64) {
-    send_clipboard_msg_impl(msg, false, Some(except_session_id));
+    let is_file = matches!(msg.union, Some(message::Union::Cliprdr(_)));
+    send_clipboard_msg_impl(msg, is_file, Some(except_session_id));
 }
 
 #[cfg(not(target_os = "ios"))]

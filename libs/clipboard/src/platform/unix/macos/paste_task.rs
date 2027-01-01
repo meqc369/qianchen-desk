@@ -47,6 +47,31 @@ pub(super) fn notify(conn_id: i32, text: &str) {
     .ok();
 }
 
+/// Qianchen Desk: a pasted file keeps its old date and lands anywhere in a sorted folder, so Finder
+/// is asked to select it. Only while Finder is in front: nobody is pulled out of other work.
+fn reveal(paths: Vec<PathBuf>) {
+    if cfg!(test) || paths.is_empty() {
+        return;
+    }
+    use objc2::{class, msg_send, msg_send_id, rc::autoreleasepool, runtime::AnyObject};
+    use objc2_foundation::{NSArray, NSString, NSURL};
+    autoreleasepool(|_| unsafe {
+        let workspace: Id<AnyObject> = msg_send_id![class!(NSWorkspace), sharedWorkspace];
+        let front: Option<Id<AnyObject>> = msg_send_id![&workspace, frontmostApplication];
+        let Some(front) = front else { return };
+        let bundle_id: Option<Id<NSString>> = msg_send_id![&front, bundleIdentifier];
+        if bundle_id.map_or(true, |id| id.to_string() != "com.apple.finder") {
+            return;
+        }
+        let urls = paths
+            .iter()
+            .map(|p| NSURL::fileURLWithPath(&NSString::from_str(&p.to_string_lossy())))
+            .collect();
+        let urls = NSArray::from_vec(urls);
+        let _: () = msg_send![&workspace, activateFileViewerSelectingURLs: &*urls];
+    });
+}
+
 fn create_new_file(path: impl AsRef<Path>) -> std::io::Result<File> {
     OpenOptions::new().write(true).create_new(true).open(path)
 }
@@ -89,6 +114,8 @@ struct PasteTaskHandle {
     progress: PasteTaskProgress,
     target_dir: PathBuf,
     files: Vec<FileDescription>,
+    /// What the paste put into `target_dir`, by the names it got there.
+    pasted: Vec<PathBuf>,
 }
 
 pub struct PasteTask {
@@ -153,6 +180,7 @@ impl PasteTask {
             },
             target_dir,
             files,
+            pasted: vec![],
         };
         // Path validation and creation are not atomic. Local filesystem changes can
         // invalidate checked paths, and entries created before an error are not rolled back.
@@ -330,9 +358,14 @@ impl PasteTaskHandle {
                         if file_desc.size == 0 {
                             let path = Self::join_file_path(&self.target_dir, &file_desc.name)?;
                             if let Some(path) = Self::get_new_filename(path, file_desc) {
-                                let f = create_new_file(&path)
-                                    .map_err(|err| CliprdrError::FileError { path, err })?;
+                                let f = create_new_file(&path).map_err(|err| {
+                                    CliprdrError::FileError {
+                                        path: path.clone(),
+                                        err,
+                                    }
+                                })?;
                                 Self::set_file_metadata(&f, file_desc);
+                                self.add_pasted(&path);
                             }
                         } else {
                             self.progress.list_index = i;
@@ -347,6 +380,7 @@ impl PasteTaskHandle {
                             path: path.to_string_lossy().to_string(),
                             err,
                         })?;
+                        self.add_pasted(&path.to_string_lossy());
                     }
                     FileType::Symlink => {
                         // to-do: handle symlink
@@ -569,6 +603,15 @@ impl PasteTaskHandle {
                 description: "Failed to download all files".to_string(),
             });
         }
+        reveal(std::mem::take(&mut self.pasted));
+    }
+
+    /// Things inside a pasted folder are not selected one by one.
+    fn add_pasted(&mut self, path: &str) {
+        let path = PathBuf::from(path);
+        if path.parent() == Some(self.target_dir.as_path()) && !self.pasted.contains(&path) {
+            self.pasted.push(path);
+        }
     }
 
     fn on_error(&mut self, error: CliprdrError) {
@@ -644,6 +687,7 @@ impl PasteTaskHandle {
             }
         })?;
         Self::set_file_metadata2(&rename_to_path, file_desc);
+        self.add_pasted(&rename_to_path);
         self.progress.download_file_path = "".to_owned();
         self.progress.download_file_index = PasteTask::INVALID_FILE_INDEX;
         Ok(())
@@ -824,7 +868,27 @@ mod tests {
             },
             target_dir,
             files,
+            pasted: vec![],
         }
+    }
+
+    #[test]
+    fn only_what_lies_in_the_target_folder_is_selected_by_its_final_name() {
+        let (_temp, target, _) = test_directories();
+        std::fs::write(target.join("a.txt"), b"already here").unwrap();
+        let files = vec![
+            file_description("a.txt", FileType::File, 0),
+            file_description("folder", FileType::Directory, 0),
+            file_description("folder/inside.txt", FileType::File, 0),
+            file_description("b.txt", FileType::File, 0),
+        ];
+        let mut task = paste_task_handle(target.clone(), files);
+        task.update_next(0).unwrap();
+        assert!(target.join("folder/inside.txt").exists());
+        assert_eq!(task.pasted.len(), 3);
+        assert!(task.pasted.iter().all(|p| p.exists() && p.parent() == Some(target.as_path())));
+        assert!(!task.pasted.contains(&target.join("a.txt")), "that one was there before");
+        assert_eq!(task.pasted[1..], [target.join("folder"), target.join("b.txt")]);
     }
 
     #[test]

@@ -2233,6 +2233,8 @@ impl ClientClipboardHandler {
                         }
                         match clipboard::platform::unix::serv_files::sync_files(&urls) {
                             Ok(()) => {
+                                #[cfg(target_os = "macos")]
+                                clipboard::platform::unix::macos::relay::end();
                                 let msg = crate::clipboard_file::clip_2_msg(
                                     unix_file_clip::get_format_list(),
                                 );

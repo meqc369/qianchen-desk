@@ -231,6 +231,9 @@ pub fn remove_channel_by_conn_id(conn_id: i32) {
     if let Some(index) = lock.iter().position(|x| x.conn_id == conn_id) {
         lock.remove(index);
     }
+    drop(lock);
+    #[cfg(all(target_os = "macos", feature = "unix-file-copy-paste"))]
+    platform::unix::macos::relay::closed(conn_id);
 }
 
 #[cfg(all(target_os = "macos", feature = "unix-file-copy-paste"))]

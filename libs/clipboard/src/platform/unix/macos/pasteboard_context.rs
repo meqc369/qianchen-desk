@@ -2,12 +2,13 @@ use super::{
     item_data_provider::create_pasteboard_file_url_provider,
     paste_observer::PasteObserver,
     paste_task::{notify, FileContentsResponse, PasteTask},
+    relay::ask_for_list,
 };
 use crate::{
     platform::unix::{
         filetype::FileDescription, FILECONTENTS_FORMAT_NAME, FILEDESCRIPTORW_FORMAT_NAME,
     },
-    send_data, ClipboardFile, CliprdrError, CliprdrServiceContext, ProgressPercent,
+    ClipboardFile, CliprdrError, CliprdrServiceContext, ProgressPercent,
 };
 use hbb_common::{allow_err, bail, log, ResultType};
 use objc2::{msg_send_id, rc::autoreleasepool, rc::Id, runtime::ProtocolObject, ClassType};
@@ -408,7 +409,7 @@ fn handle_paste_result(task_info: &PasteObserverInfo) {
     let data = ClipboardFile::FormatDataRequest {
         requested_format_id: task_info.file_descriptor_id,
     };
-    allow_err!(send_data(task_info.conn_id as _, data));
+    allow_err!(ask_for_list(task_info.conn_id, data));
 }
 
 #[inline]
