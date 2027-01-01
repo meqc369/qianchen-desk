@@ -2526,6 +2526,12 @@ fn apply_qianchen_defaults() {
         defaults.entry(k.to_owned()).or_insert_with(|| v.to_owned());
     }
     drop(defaults);
+    // Copy on one remote computer, paste on another one.
+    config::DEFAULT_LOCAL_SETTINGS
+        .write()
+        .unwrap()
+        .entry(keys::OPTION_ALLOW_SYNC_CLIPBOARD_BETWEEN_SESSIONS.to_owned())
+        .or_insert_with(|| "Y".to_owned());
     // Server settings are forced, not defaults: a PC that ran RustDesk before keeps the old
     // server and key in RustDesk2.toml (same config file), registers somewhere else and shows
     // up as "ID does not exist" here.

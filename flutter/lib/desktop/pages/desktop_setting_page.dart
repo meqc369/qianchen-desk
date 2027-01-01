@@ -644,6 +644,9 @@ class _GeneralState extends State<_General> {
             'Sync clipboard between sessions',
             kOptionAllowSyncClipboardBetweenSessions,
             isServer: false,
+            // On by default here: "off" has to be saved as such, an empty value means on.
+            optSetter: (k, v) =>
+                bind.mainSetLocalOption(key: k, value: v ? 'Y' : 'N'),
           ),
         ),
     ];
