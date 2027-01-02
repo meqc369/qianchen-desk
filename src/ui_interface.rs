@@ -927,10 +927,15 @@ pub fn http_request(url: String, method: String, body: Option<String>, header: S
 
 #[inline]
 pub fn get_async_http_status(url: String) -> Option<String> {
-    match ASYNC_HTTP_STATUS.lock().unwrap().get(&url) {
-        None => None,
-        Some(_str) => Some(_str.to_string()),
+    let mut status = ASYNC_HTTP_STATUS.lock().unwrap();
+    // Qianchen Desk: the URL of a picture changes with every picture ("have="), so an answer
+    // left here is never replaced and the memory keeps growing.
+    if (url.contains("/qc-api/screen") || url.contains("/qc-api/thumbs"))
+        && status.get(&url).map_or(false, |s| s != " ")
+    {
+        return status.remove(&url);
     }
+    status.get(&url).cloned()
 }
 
 #[inline]

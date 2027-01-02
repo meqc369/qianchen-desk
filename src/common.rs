@@ -1864,6 +1864,9 @@ async fn get_http_response_async(
         tls_type.unwrap_or(TlsType::Rustls),
         danger_accept_invalid_cert.unwrap_or(false),
     );
+    // Qianchen Desk: the large picture is about 300 KB, which a slow line does not get in 12 s.
+    let timeout =
+        std::time::Duration::from_secs(if url.contains("/qc-api/screen") { 60 } else { 12 });
     let normalized_method = method.to_ascii_lowercase();
     let mut http_client = match normalized_method.as_str() {
         "get" => http_client.get(url),
@@ -1881,7 +1884,7 @@ async fn get_http_response_async(
             http_client = http_client.body(b);
         }
         match http_client
-            .timeout(std::time::Duration::from_secs(12))
+            .timeout(timeout)
             .send()
             .await
         {
@@ -1901,7 +1904,7 @@ async fn get_http_response_async(
         }
 
         match http_client
-            .timeout(std::time::Duration::from_secs(12))
+            .timeout(timeout)
             .send()
             .await
         {

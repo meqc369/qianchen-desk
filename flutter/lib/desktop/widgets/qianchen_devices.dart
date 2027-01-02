@@ -390,6 +390,8 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
   DateTime _lastTap = DateTime(0);
   // Large picture of the selected device.
   final Map<String, ({int t, Uint8List jpg, bool blank})> _screens = {};
+  // Picture downloads under way: a slow one is waited for, not started again.
+  final Set<String> _loading = {};
   String _tag = '';
   Timer? _timer;
   Worker? _loginWorker;
@@ -681,6 +683,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
     if (!gFFI.userModel.isLogin || _grid) return;
     final p = _myDevices().firstWhereOrNull((e) => e.id == id);
     if (p == null || !_isOnline(p) || _isSelf(p)) return;
+    if (!_loading.add(id)) return;
     try {
       final v = await _qcApi('screen?id=$id&have=${_screens[id]?.t ?? 0}');
       if (v is! Map || v['jpg'] is! String) return;
@@ -701,6 +704,8 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
       });
     } catch (e) {
       debugPrint('screen: $e');
+    } finally {
+      _loading.remove(id);
     }
   }
 
@@ -711,7 +716,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
         .where((p) => _isOnline(p) && !_isSelf(p))
         .map((e) => e.id)
         .toList();
-    if (ids.isEmpty) return;
+    if (ids.isEmpty || !_loading.add('thumbs')) return;
     try {
       final have = ids
           .where(_thumbs.containsKey)
@@ -731,6 +736,8 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
       if (changed && mounted) setState(() {});
     } catch (e) {
       debugPrint('thumbs: $e');
+    } finally {
+      _loading.remove('thumbs');
     }
   }
 
