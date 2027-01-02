@@ -1406,6 +1406,8 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
     let mut mouse_time = 0;
     #[cfg(feature = "flutter")]
     let mut video_conn_count = 0;
+    #[cfg(feature = "flutter")]
+    let mut controllers = "".to_owned();
     #[cfg(not(feature = "flutter"))]
     let mut id = "".to_owned();
     let is_cm = crate::common::is_cm();
@@ -1441,6 +1443,20 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                                     }
                                 } else if name == "temporary-password" {
                                     *TEMPORARY_PASSWD.lock().unwrap() = value;
+                                } else if name == "qc-controllers" {
+                                    #[cfg(feature = "flutter")]
+                                    {
+                                        // Only connections made since the last look: the later one wins.
+                                        for conn in value.split(',') {
+                                            if controllers.split(',').any(|x| x == conn) {
+                                                continue;
+                                            }
+                                            if let Some((_, peer)) = conn.split_once(':') {
+                                                crate::flutter::qc_close_mutual(peer);
+                                            }
+                                        }
+                                        controllers = value;
+                                    }
                                 }
                             }
                             #[cfg(feature = "flutter")]
@@ -1493,6 +1509,8 @@ async fn check_connect_status_(reconnect: bool, rx: mpsc::UnboundedReceiver<ipc:
                         c.send(&ipc::Data::Config(("temporary-password".to_owned(), None))).await.ok();
                         #[cfg(feature = "flutter")]
                         c.send(&ipc::Data::VideoConnCount(None)).await.ok();
+                        #[cfg(feature = "flutter")]
+                        c.send(&ipc::Data::Config(("qc-controllers".to_owned(), None))).await.ok();
                         c.send(&ipc::Data::ControlPermissionsRemoteModify(None)).await.ok();
                         #[cfg(target_os = "windows")]
                         c.send(&ipc::Data::FileTransferEnabledState(None)).await.ok();

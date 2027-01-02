@@ -1852,6 +1852,26 @@ pub fn push_session_event(session_id: &SessionID, name: &str, event: Vec<(&str, 
     }
 }
 
+/// Qianchen Desk: `peer` just took control of this computer. A window here that controls `peer`
+/// would show this screen inside itself without end and pass clicks back and forth: close it.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn qc_close_mutual(peer: &str) {
+    // "id@server" and "id/r" are the same computer as "id".
+    let bare = |id: &str| id.split(['@', '/']).next().unwrap_or_default().to_owned();
+    for s in sessions::get_sessions() {
+        let id = s.get_id();
+        if s.lc.read().unwrap().conn_type != ConnType::DEFAULT_CONN || bare(&id) != bare(peer) {
+            continue;
+        }
+        log::info!("Qianchen Desk: {id} controls this computer now, closing our window to it");
+        s.push_event("qc_mutual_close", &[("peer_id", id.as_str())], &[]);
+        push_global_event(
+            APP_TYPE_MAIN,
+            json!({"name": "qc_mutual_closed", "id": bare(&id)}).to_string(),
+        );
+    }
+}
+
 #[inline]
 pub fn push_global_event(channel: &str, event: String) -> Option<bool> {
     Some(GLOBAL_EVENT_STREAM.read().unwrap().get(channel)?.add(event))

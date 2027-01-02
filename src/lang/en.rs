@@ -115,6 +115,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("qc-off-lost-tip", "All programs are closed by force, unsaved work is lost."),
         ("qc-off-cancel", "Cancel the planned shutdown"),
         ("qc-off-cancelled", "Planned shutdown cancelled"),
+        ("qc-mutual-closed", "is controlling this computer, so the window here that controlled it was closed"),
         ("qc-off-needs-update", "Not set: the device is on an older version, or this account may not control it"),
         ("qc-thumb-blank", "No picture"),
         ("qc-thumb-blank-tip", "The picture it sent is a single colour: it may be locked or its display is off. Remote control can still be started."),

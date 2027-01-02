@@ -1008,6 +1008,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                     value = crate::audio_service::get_voice_call_input_device();
                 } else if name == "unlock-pin" {
                     value = Some(Config::get_unlock_pin());
+                } else if name == "qc-controllers" {
+                    value = Some(crate::server::qc_controllers());
                 } else {
                     value = None;
                 }

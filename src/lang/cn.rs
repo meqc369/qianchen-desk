@@ -426,6 +426,7 @@ pub static ref T: std::collections::HashMap<&'static str, &'static str> =
         ("qc-off-lost-tip", "会强制关闭所有程序，没保存的内容会丢失。"),
         ("qc-off-cancel", "取消定时关机"),
         ("qc-off-cancelled", "已取消定时关机"),
+        ("qc-mutual-closed", "正在控制这台电脑，已关掉这边控制它的窗口，避免两边画面循环"),
         ("qc-off-needs-update", "没有设成：对方还没更新到新版，或当前账号没有权限"),
         ("qc-thumb-blank", "没有拍到画面"),
         ("qc-thumb-blank-tip", "对方传来的图只有一个颜色，可能是锁屏或显示器关了。可以直接点“远程控制”。"),

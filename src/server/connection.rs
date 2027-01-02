@@ -6769,6 +6769,18 @@ fn start_wakelock_thread() -> std::sync::mpsc::Sender<(usize, usize)> {
     tx
 }
 
+/// Qianchen Desk: who is controlling this computer now, as "connection:peer id,...".
+pub fn qc_controllers() -> String {
+    AUTHED_CONNS
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.conn_type == AuthConnType::Remote)
+        .map(|c| format!("{}:{}", c.conn_id, c.session_key.peer_id))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 #[cfg(all(target_os = "windows", feature = "flutter"))]
 pub fn on_printer_data(data: Vec<u8>) {
     crate::server::AUTHED_CONNS

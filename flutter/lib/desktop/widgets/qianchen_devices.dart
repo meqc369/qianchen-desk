@@ -426,6 +426,15 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
         }
       });
     }, replace: true);
+    // A device took control of this computer while a window here controlled it.
+    platformFFI.registerEventHandler('qc_mutual_closed', _handlerName,
+        (evt) async {
+      final id = '${evt['id']}';
+      final p = _myDevices().firstWhereOrNull((e) => e.id == id);
+      showToast(
+          '${p == null ? formatID(id) : _name(p)} ${translate('qc-mutual-closed')}',
+          timeout: const Duration(seconds: 8));
+    }, replace: true);
     bind.mainLoadRecentPeers();
     _pullAb();
     // userName is set before the login dialog stores access_token; pulling
@@ -455,6 +464,7 @@ class _QianchenDevicesPanelState extends State<QianchenDevicesPanel> {
   @override
   void dispose() {
     platformFFI.unregisterEventHandler('callback_query_onlines', _handlerName);
+    platformFFI.unregisterEventHandler('qc_mutual_closed', _handlerName);
     _timer?.cancel();
     _thumbTimer?.cancel();
     _loginWorker?.dispose();

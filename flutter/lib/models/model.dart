@@ -410,6 +410,8 @@ class FfiModel with ChangeNotifier {
         final peer_id = evt['peer_id'].toString();
         await bind.sessionSwitchSides(sessionId: sessionId);
         closeConnection(id: peer_id);
+      } else if (name == 'qc_mutual_close') {
+        closeConnection(id: peerId);
       } else if (name == 'portable_service_running') {
         _handlePortableServiceRunning(peerId, evt);
       } else if (name == 'on_url_scheme_received') {
